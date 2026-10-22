@@ -324,26 +324,52 @@ image=devdock:latest
 shared_volumes=(devdock-home devdock-cache devdock-addons)
 
 # Die Repo-Dateien, die der Build ins Image kopiert (tests/image-sources.sh
-# gleicht die Liste mit den COPY-Zeilen im Dockerfile ab). Ihr Hash geht als
-# Build-Argument SOURCE_HASH ins Label devdock.source-hash; weicht er vom
-# aktuellen ab, fehlt dem Image eine Änderung aus dem Repo. Basis-Image,
-# mise-Versionen und Neovim-Config deckt er nicht ab.
+# gleicht die Liste mit den COPY-Zeilen im Dockerfile ab). Je Datei geht ein
+# Hash als Build-Argument SOURCE_FILES ("datei=hash …") ins Label
+# devdock.sources; so nennt devdock, welche Datei dem Image fehlt.
+# Basis-Image, mise-Versionen und Neovim-Config deckt das nicht ab.
 image_sources=(
   Dockerfile config/mise.toml config/bashrc config/starship.toml
   bin/install-hermes bin/hermes bin/install-openknowledge bin/ok bin/ok-autostart
   bin/devdock-net bin/devdock-entrypoint
 )
-export DEVDOCK_SOURCE_HASH
-DEVDOCK_SOURCE_HASH=$(cd "$here" && checksum 256 "${image_sources[@]}" 2>/dev/null | checksum 256 | cut -c1-12) || true
+# Davon nur Vorlagen, die devdock-entrypoint einmalig ins Home-Volume kopiert:
+# Ihre Änderung erreicht ein bestehendes Volume auch nach einem Build nicht.
+seed_sources=(config/starship.toml)
+
+source_manifest() {
+  local f hash entries=()
+  for f in "${image_sources[@]}"; do
+    hash=$(checksum 256 "$here/$f" 2>/dev/null | cut -c1-12) || hash=fehlt
+    entries+=("$f=$hash")
+  done
+  echo "${entries[*]}"
+}
+export DEVDOCK_SOURCE_FILES
+DEVDOCK_SOURCE_FILES=$(source_manifest)
 
 # Warum das Image nicht zum Repo passt, als Satz; leer, wenn es passt oder fehlt
+# Eine Zeile, wenn dem Image Änderungen aus dem Repo fehlen, samt den Dateien.
+# Sind es nur Vorlagen (seed_sources), steht dort, wie die Änderung ins
+# bestehende Home-Volume kommt; ein Build hülfe dabei nicht.
 image_staleness() {
-  local built
-  built=$(docker image inspect -f '{{index .Config.Labels "devdock.source-hash"}}' "$image" 2>/dev/null) || return 0
+  local built entry changed=() seeds=() f
+  built=$(docker image inspect -f '{{index .Config.Labels "devdock.sources"}}' "$image" 2>/dev/null) || return 0
   if [[ -z $built || $built == "<no value>" ]]; then
-    echo "$image hat kein Quellstand-Label (älterer Build), ob ihm Änderungen aus dem Repo fehlen, ist unklar; neu bauen: devdock build"
-  elif [[ $built != "$DEVDOCK_SOURCE_HASH" ]]; then
-    echo "$image fehlen Änderungen an Dockerfile, config/ oder bin/; neu bauen: devdock build"
+    echo "$image hat keine Liste seiner Quelldateien (älterer Build), ob ihm Änderungen aus dem Repo fehlen, ist unklar; neu bauen: devdock build"
+    return 0
+  fi
+  for entry in $DEVDOCK_SOURCE_FILES; do
+    [[ " $built " == *" $entry "* ]] && continue
+    f=${entry%=*}
+    if [[ " ${seed_sources[*]} " == *" $f "* ]]; then seeds+=("$f"); else changed+=("$f"); fi
+  done
+  if ((${#changed[@]})); then
+    changed+=("${seeds[@]}")
+    echo "$image fehlen Änderungen an ${changed[*]}; neu bauen: devdock build"
+  elif ((${#seeds[@]})); then
+    f=${seeds[0]}
+    echo "$f im devdock-Repo hat sich geändert; ~/.config/${f#config/} im Home-Volume bleibt, wie es ist (übernehmen: devdock exec sh -c 'cat > ~/.config/${f#config/}' < $here/$f)"
   fi
 }
 

@@ -48,7 +48,8 @@ plain=$tmp/plain
 mkdir -p "$plain"
 check "ohne Marker: Host-Netz" "$plain" '.services.dev.network_mode == "host"'
 check "ohne Marker: kein Sidecar" "$plain" '.services | has("tailscale") | not'
-check "Quellstand als Build-Argument" "$plain" '.services.dev.build.args.SOURCE_HASH | test("^[0-9a-f]{12}$")'
+check "Quellstand je Datei als Build-Argument" "$plain" \
+  '.services.dev.build.args.SOURCE_FILES | split(" ") | all(test("^[^= ]+=[0-9a-f]{12}$")) and (contains(["Dockerfile="]))'
 check "ohne Sandbox: Docker-Socket" "$plain" '[.services.dev.volumes[] | select(.target == "/var/run/docker.sock")] | length == 1'
 check "ohne Sandbox: Projektname ohne -offline" "$plain" '.name | endswith("-offline") | not'
 
