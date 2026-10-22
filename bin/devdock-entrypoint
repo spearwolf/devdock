@@ -31,6 +31,11 @@ done
 # Ziel des Symlinks ~/.ssh (Dockerfile); ssh legt es nicht selbst an.
 mkdir -p -m 0700 "$HOME/.config/ssh" || echo "devdock-entrypoint: ~/.config/ssh nicht angelegt" >&2
 
+# Verzeichnis von GIT_CONFIG_GLOBAL (compose.yml); git legt es nicht selbst an.
+# Ein früherer Mount der ignore-Liste kann es root-eigen hinterlassen haben.
+mkdir -p "$HOME/.config/git" && [[ -w $HOME/.config/git ]] \
+  || echo "devdock-entrypoint: ~/.config/git ist nicht beschreibbar, git config --global scheitert (beheben: docker run --rm --user 0 -v devdock-home:/h --entrypoint chown devdock:latest $(id -u):$(id -g) /h/config/git)" >&2
+
 # Die Starship-Config kommt aus dem devdock-Repo, einmalig; danach ist sie im
 # Volume frei editierbar.
 seed /opt/devdock/config/starship.toml "$HOME/.config/starship.toml" \

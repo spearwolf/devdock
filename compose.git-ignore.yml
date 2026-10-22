@@ -1,6 +1,7 @@
-# Globale ignore-Liste des Hosts, read-only. git liest sie unabhängig von
-# GIT_CONFIG_GLOBAL aus $XDG_CONFIG_HOME/git/ignore.
+# Globale ignore-Liste des Hosts, read-only. Die Host-Ebene der Git-Config
+# (compose.gitconfig.yml) setzt core.excludesFile darauf; unter ~/.config
+# legte Docker sonst einen root-eigenen Mountpoint ins Home-Volume.
 services:
   dev:
     volumes:
-      - ${DEVDOCK_GIT_IGNORE}:/home/${DEVDOCK_USER}/.config/git/ignore:ro
+      - ${DEVDOCK_GIT_IGNORE}:/opt/devdock/git-ignore:ro

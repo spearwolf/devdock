@@ -1,10 +1,9 @@
-# Globale Git-Config des Containers. ./devdock wählt die Quelle:
-#   gitconfig vorhanden → Config-Verzeichnis ($DEVDOCK_CONFIG oder Repo), read/write
-#   sonst               → .devdock/host.gitconfig (gefilterte Host-Config), read-only
-# Gemountet wird das Verzeichnis, weil git per Lockfile + rename schreibt.
+# Git-Config des Hosts, gefiltert (siehe ./devdock), als System-Ebene: nur
+# diese eine Datei, read-only. Die beschreibbare globale Ebene liegt im
+# Home-Volume (GIT_CONFIG_GLOBAL in compose.yml) und schlägt diese hier.
 services:
   dev:
     environment:
-      GIT_CONFIG_GLOBAL: /opt/devdock-git/${DEVDOCK_GITCONFIG_FILE}
+      GIT_CONFIG_SYSTEM: /opt/devdock/host.gitconfig
     volumes:
-      - ${DEVDOCK_GITCONFIG_DIR}:/opt/devdock-git:${DEVDOCK_GITCONFIG_MODE}
+      - ${DEVDOCK_HOST_GITCONFIG}:/opt/devdock/host.gitconfig:ro

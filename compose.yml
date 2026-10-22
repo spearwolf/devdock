@@ -6,8 +6,8 @@
 #   compose.wayland.yml     Wayland-Display des Hosts
 #   compose.gpu.yml         /dev/dri für hardwarebeschleunigtes Rendering
 #   compose.tmux.yml        tmux-Config des Hosts
-#   compose.gitconfig.yml   ./gitconfig (rw) oder gefilterte Host-Git-Config (ro)
-#   compose.git-ignore.yml  globale Git-ignore-Liste des Hosts
+#   compose.gitconfig.yml   gefilterte Host-Git-Config als System-Ebene (ro)
+#   compose.git-ignore.yml  globale Git-ignore-Liste des Hosts (ro)
 #   compose.tailscale.yml   eigenes Netz mit Tailscale-Sidecar statt Host-Netz
 #   compose.tailscale-state.yml  dauerhafte Tailnet-Identität (sonst ephemeral)
 
@@ -47,6 +47,9 @@ services:
       # Der Tailscale-Key aus .env ist für den Sidecar (compose.tailscale.yml),
       # nicht für jeden Prozess im Container; environment schlägt env_file.
       TS_AUTHKEY: ""
+      # Beschreibbare Git-Config im Home-Volume, für alle Workspaces dieselbe.
+      # Ohne die Variable schriebe git config --global ins flüchtige ~/.gitconfig.
+      GIT_CONFIG_GLOBAL: /home/${DEVDOCK_USER}/.config/git/config
     # Workspace liegt im Container unter demselben Pfad wie auf dem Host. Nur so
     # stimmen Bind-Mounts, die man von drinnen an den Host-Daemon schickt.
     working_dir: ${DEVDOCK_WORKSPACE}

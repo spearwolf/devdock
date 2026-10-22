@@ -186,6 +186,19 @@ check "Auth-Key bleibt aus dev heraus" "$keyed" '(.services.dev.environment.TS_A
 check "Auth-Key bleibt aus dev im Host-Netz heraus" "$plain" '(.services.dev.environment.TS_AUTHKEY // "") == ""'
 rm "$DEVDOCK_CONFIG/.env"
 
+# Git-Config: kein Verzeichnis des Hosts im Container, nur die gefilterte
+# Host-Config als Datei, read-only; die beschreibbare liegt im Home-Volume.
+# Eine alte gitconfig im Config-Verzeichnis wird nicht mehr eingebunden.
+printf '[user]\n\tname = Test\n' > "$DEVDOCK_CONFIG/gitconfig"
+check "Git: Host-Config als einzelne Datei, read-only" "$plain" \
+  '[.services.dev.volumes[] | select(.target == "/opt/devdock/host.gitconfig") | .read_only] == [true]'
+check "Git: Config-Verzeichnis nicht eingebunden" "$plain" \
+  "[.services.dev.volumes[] | select(.source | startswith(\"$DEVDOCK_CONFIG\")) | select(.type == \"bind\" and (.source | endswith(\".gitconfig\") | not))] | length == 0"
+check "Git: Host-Config ist die System-Ebene" "$plain" '.services.dev.environment.GIT_CONFIG_SYSTEM == "/opt/devdock/host.gitconfig"'
+check "Git: globale Ebene im Home-Volume" "$plain" '.services.dev.environment.GIT_CONFIG_GLOBAL | endswith("/.config/git/config")'
+sandbox "Git: Sandbox ebenso" "$plain" '[.services.dev.volumes[] | select(.target == "/opt/devdock/host.gitconfig")] | length == 1'
+rm "$DEVDOCK_CONFIG/gitconfig"
+
 # Der Agent-Socket kommt in den normalen Container, nicht in die Sandbox
 agent=$tmp/agent.sock
 if python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$agent" 2>/dev/null; then

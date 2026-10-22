@@ -80,8 +80,8 @@ Docker verweigert einen subpath-Mount, dessen Verzeichnis fehlt. `./devdock` leg
 | `compose.wayland.yml` | `WAYLAND_DISPLAY` gesetzt | Wayland-Socket, Toolkit-Variablen für Wayland |
 | `compose.gpu.yml` | Wayland + `/dev/dri` vorhanden | Render-Nodes samt video/render-Gruppe |
 | `compose.tmux.yml` | `~/.config/tmux/tmux.conf` oder `~/.tmux.conf` | tmux-Config, read-only |
-| `compose.gitconfig.yml` | `./gitconfig` oder Host-Git-Config vorhanden | globale Git-Config (siehe unten) |
-| `compose.git-ignore.yml` | `~/.config/git/ignore` vorhanden | globale ignore-Liste, read-only |
+| `compose.gitconfig.yml` | `git` auf dem Host vorhanden | gefilterte Host-Git-Config, read-only (siehe [Git und gh](#git-und-gh)) |
+| `compose.git-ignore.yml` | zusätzlich `~/.config/git/ignore` vorhanden | globale ignore-Liste, read-only |
 | `compose.tailscale.yml` | `<workspace>/.devdock/tailscale` vorhanden, nicht in der Offline-Sandbox | eigenes Netz mit Tailscale-Sidecar statt Host-Netz (siehe [Tailscale](#tailscale)) |
 | `compose.tailscale-state.yml` | dort zusätzlich die Zeile `persistent` | dauerhafte Tailnet-Identität im Volume statt ephemeral |
 
@@ -117,14 +117,12 @@ Headed Chromium (`headless: false`) erkennt Wayland selbst und braucht dafür ke
 
 ## Git und gh
 
-Welche globale Git-Config der Container sieht, hängt davon ab, was im Config-Verzeichnis liegt (das devdock-Verzeichnis oder `$DEVDOCK_CONFIG`, siehe [Umgebungsvariablen](#umgebungsvariablen)):
+Der Container sieht die Git-Config in zwei Ebenen. Kein Verzeichnis des Hosts ist dafür im Container beschreibbar:
 
-1. **`./gitconfig` existiert:** Sie wird read/write eingebunden und gehört allein dem Container. `git config --global` und `gh auth setup-git` schreiben direkt hinein.
-2. **Sonst** nimmt devdock die globale Git-Config des Hosts, und zwar nur die übertragbaren Teile: user.name/email, Aliase, delta, pull/push/merge/diff-Einstellungen, `url.*.insteadOf`, den gh-Credential-Helper und Ähnliches. Signing (`commit.gpgsign`, `user.signingkey`, `gpg.*`), Includes, Host-Pfade und `core.editor` fliegen raus. Die gefilterte Fassung wird bei jedem Start neu nach `.devdock/host.gitconfig` geschrieben und read-only eingebunden.
+1. **Host-Ebene, read-only:** devdock nimmt die globale Git-Config des Hosts, und zwar nur die übertragbaren Teile: user.name/email, Aliase, delta, pull/push/merge/diff-Einstellungen, `url.*.insteadOf`, den gh-Credential-Helper und Ähnliches. Signing (`commit.gpgsign`, `user.signingkey`, `gpg.*`), Includes, Host-Pfade und `core.editor` fliegen raus. Die gefilterte Fassung wird bei jedem Start neu nach `.devdock/host.gitconfig` im Config-Verzeichnis geschrieben (das devdock-Verzeichnis oder `$DEVDOCK_CONFIG`, siehe [Umgebungsvariablen](#umgebungsvariablen)). Eingebunden wird nur diese eine Datei, read-only unter `/opt/devdock/host.gitconfig`. Sie ist die System-Ebene (`GIT_CONFIG_SYSTEM`). Gibt es `~/.config/git/ignore` auf dem Host, hängt die Datei read-only unter `/opt/devdock/git-ignore`, und die Host-Ebene setzt `core.excludesFile` darauf.
+2. **Container-Ebene, beschreibbar:** `~/.config/git/config` im Volume `devdock-home` ist die globale Ebene (`GIT_CONFIG_GLOBAL`) und gilt für alle Workspaces. `git config --global` und `gh auth setup-git` schreiben hinein. Was dort steht, schlägt die Host-Ebene. `git config --list --show-origin` zeigt, woher ein Wert kommt.
 
-Mit `./devdock gitconfig` wird die gefilterte Host-Fassung einmalig als `./gitconfig` angelegt. Ab dann gilt Fall 1.
-
-Technisch wird das Verzeichnis eingebunden, nicht die Datei, und `GIT_CONFIG_GLOBAL` zeigt auf die Datei darin. git schreibt nämlich über eine Lock-Datei und benennt sie danach um, und ein `rename` auf einen Datei-Bind-Mount scheitert. Im ersten Fall ist deshalb das devdock-Verzeichnis im Container unter `/opt/devdock-git` beschreibbar.
+Früher konnte eine `./gitconfig` im Config-Verzeichnis read/write eingebunden werden, und zwar samt dem ganzen Verzeichnis. Liegt noch eine dort, übernimmt `./devdock` sie beim nächsten Start einmalig nach `~/.config/git/config` im Volume (sofern dort noch keine liegt) und benennt sie in `gitconfig.migrated` um.
 
 `delta` ist installiert, damit `core.pager` und `interactive.diffFilter` funktionieren. `gh` liegt zusätzlich unter `/usr/bin/gh`, weil der Credential-Helper diesen festen Pfad aufruft. Die Anmeldung läuft entweder über `GH_TOKEN` in `.env` oder einmalig über `gh auth login` im Container (das Token landet dann in `~/.config/gh` im Volume `devdock-home`).
 
@@ -224,11 +222,11 @@ OpenKnowledge startet in der Sandbox nicht automatisch, und `ok activate` verwei
 
 ## Umgebungsvariablen
 
-`cp .env.example .env` und ausfüllen. Alles aus `.env` landet als Umgebungsvariable im Container. `.env`, `gitconfig` und `.devdock/` sind gitignored.
+`cp .env.example .env` und ausfüllen. Alles aus `.env` landet als Umgebungsvariable im Container. `.env` und `.devdock/` sind gitignored.
 
 Zwei Variablen auf dem Host verlegen die lokale Config aus dem Repo heraus:
 
-- `DEVDOCK_CONFIG` ist das Verzeichnis für `.env`, `gitconfig` und das generierte `.devdock/host.gitconfig`. Ist sie gesetzt, liest devdock nichts davon mehr aus dem Repo, auch nicht als Rückfall. Das Verzeichnis muss existieren.
+- `DEVDOCK_CONFIG` ist das Verzeichnis für `.env` und das generierte `.devdock/host.gitconfig`. Ist sie gesetzt, liest devdock nichts davon mehr aus dem Repo, auch nicht als Rückfall. Das Verzeichnis muss existieren.
 - `DEVDOCK_ENV` zeigt auf die Datei mit den Variablen für den Container und ersetzt damit `$DEVDOCK_CONFIG/.env` bzw. `./.env`. Die Datei muss existieren.
 
 ```bash

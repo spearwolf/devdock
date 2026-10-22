@@ -38,7 +38,7 @@ else
 fi
 
 # Die Dispatch-Zweige: case $cmd (zwei Leerzeichen) und tailscale_cmd (vier),
-# plus die Kommandos, die schon vorher per $cmd == … abzweigen (gitconfig)
+# plus die Kommandos, die schon vorher per $cmd == … abzweigen
 commands=$({
   grep -oE '^  [a-z]+\)' "$devdock" | tr -d ' )'
   grep -oE '\$cmd == [a-z]+' "$devdock" | cut -d' ' -f3 | grep -vx help
