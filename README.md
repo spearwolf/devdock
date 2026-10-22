@@ -1,6 +1,6 @@
 # devdock
 
-Dev-Container auf Basis von Ubuntu 26.04 LTS. Er nutzt den Docker-Daemon, den SSH-Agent und das Wayland-Display des Hosts.
+Dev-Container auf Basis von Ubuntu 26.04 LTS. Er nutzt den Docker-Daemon, den SSH-Agent und das Wayland-Display des Hosts. Host ist Linux oder macOS mit Docker Desktop (siehe [macOS](#macos)).
 
 ## Inhalt
 
@@ -88,6 +88,24 @@ Docker verweigert einen subpath-Mount, dessen Verzeichnis fehlt. `./devdock` leg
 Bei einem Start ohne Wayland, etwa per SSH auf einem Server, fällt das GUI-Overlay einfach weg.
 
 Der Container-User heißt immer `devel` (Home: `/home/devel`), bekommt beim Build aber UID und GID des Host-Users. Ein Image gehört deshalb zu einem Host-User.
+
+## macOS
+
+Auf dem Mac läuft devdock mit Docker Desktop. Zwei Dinge braucht es dafür:
+
+- **Bash 4 oder neuer.** macOS bringt nur Bash 3.2 mit; `brew install bash` genügt, `devdock` sucht sich die Bash über den `PATH`. Mit 3.2 bricht es gleich am Anfang mit einem Hinweis ab.
+- **Das Host-Netz von Docker Desktop:** Settings → Resources → Network → „Enable host networking“, dann „Apply & restart“. Erst damit meint `localhost` im Container den Mac, und Dev-Server im Container sind auf dem Mac unter `localhost` erreichbar. Ohne die Einstellung kommt der Container zwar ins Internet, `localhost` endet aber in der VM von Docker Desktop. `./devdock` liest die Einstellung aus `~/Library/Group Containers/group.com.docker/settings-store.json` und weist beim Start darauf hin, wenn sie aus ist.
+
+Container laufen bei Docker Desktop in einer Linux-VM, und ein Bind-Mount nimmt seine Quelle von dort. Deshalb unterscheidet sich einiges vom Linux-Host:
+
+- **Docker-Socket:** `/var/run/docker.sock` steht in der VM für den Socket des Daemons, auch wenn der Mac keinen unter diesem Pfad hat (`DOCKER_HOST` spielt keine Rolle). Er gehört `root:root` mit `0660`, `devel` bekommt deshalb die Gruppe 0.
+- **SSH-Agent:** Den launchd-Socket aus `SSH_AUTH_SOCK` kann Docker Desktop nicht einbinden. Stattdessen reicht es den Agent des Macs unter `/run/host-services/ssh-auth.sock` durch, auch der braucht die Gruppe 0 (sie kommt mit `compose.docker.yml`).
+- **Wayland und GPU** gibt es nicht, die Overlays fallen weg. Playwright läuft headless.
+- **Workspaces** müssen in einem Verzeichnis liegen, das Docker Desktop freigibt (Settings → Resources → File sharing; `/Users`, `/tmp`, `/private` und `/var/folders` sind es ab Werk).
+- **UID und GID** kommen wie unter Linux vom Host, auf dem Mac meist 501 und 20 (`staff`). In Ubuntu ist 20 schon die Gruppe `dialout`, `devel` bekommt sie als primäre Gruppe. Die Dateirechte im Workspace regelt ohnehin Docker Desktop.
+- Das Image wird für die Architektur des Macs gebaut, auf Apple Silicon also für arm64.
+
+Tailscale (`devdock tailscale on`) läuft auch mit Docker Desktop: Der Sidecar startet und gibt seine Login-URL aus, publizierte Ports sind auf dem Mac unter `127.0.0.1` erreichbar, und `host.docker.internal` führt zum Mac.
 
 ## Playwright mit Fenster
 

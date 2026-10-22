@@ -1,5 +1,6 @@
 # Nur der Agent-Socket des Hosts wandert in den Container — keine Keys, nicht die
 # ~/.ssh des Hosts. Die ~/.ssh des Containers liegt im Volume devdock-home.
+# Auf macOS ist die Quelle der Agent, den Docker Desktop in seiner VM bereitstellt.
 services:
   dev:
     environment:

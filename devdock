@@ -6,6 +6,13 @@
 # nachgetragen, beide bleiben im Gleichschritt mit dem Code.
 set -euo pipefail
 
+# macOS bringt nur Bash 3.2 mit, devdock braucht 4+ (mapfile, ${var,,},
+# local -A). Steht vor dem Block unten, damit es auch 3.2 noch erreicht.
+if ((BASH_VERSINFO[0] < 4)); then
+  echo "devdock: braucht Bash 4 oder neuer, das hier ist $BASH_VERSION (macOS: brew install bash)" >&2
+  exit 1
+fi
+
 # Bash liest ein Skript stückweise, während es läuft. Ändert sich die Datei,
 # solange ein langes Kommando wie devdock tmux läuft, liest Bash danach an der
 # alten Stelle in der neuen Datei weiter und bricht mit einem Syntaxfehler ab.
@@ -190,6 +197,13 @@ ENVIRONMENT
   own ~/.ssh (known_hosts) lives in the home volume, shared by all
   workspaces.
 
+MACOS
+  Runs on Docker Desktop. Needs Bash 4+ (brew install bash) and Docker
+  Desktop's host networking, else localhost doesn't reach the Mac; turn it
+  on in Settings > Resources > Network > Enable host networking. devdock
+  warns when it is off. Docker socket and SSH agent come through Docker
+  Desktop; no Wayland, no GPU.
+
 CHEAT SHEET
   First time ever             devdock build, then devdock
   Work on a project           cd ~/code/foo && devdock
@@ -272,16 +286,39 @@ DEVDOCK_GID=$(id -g)
 DEVDOCK_WORKSPACE=$workspace
 DEVDOCK_NAME=$(basename "$workspace")
 
-# --- Host-Docker-Daemon ------------------------------------------------------
+# sha256sum und sha1sum fehlen älteren macOS-Versionen, shasum hat es dort immer
+checksum() {
+  local bits=$1
+  shift
+  if command -v "sha${bits}sum" >/dev/null; then
+    "sha${bits}sum" "$@"
+  else
+    shasum -a "$bits" "$@"
+  fi
+}
 
-docker_sock=/var/run/docker.sock
-if [[ ${DOCKER_HOST:-} == unix://* ]]; then
-  docker_sock=${DOCKER_HOST#unix://}
+# --- Host-Docker-Daemon ------------------------------------------------------
+#
+# Linux: der Socket des Hosts samt dessen Gruppe. macOS: Docker Desktop lässt
+# Container in einer VM laufen, ein Bind-Mount nimmt seine Quelle von dort.
+# /var/run/docker.sock steht dafür in der VM für den Socket des Daemons, auch
+# wenn der Mac selbst keinen unter diesem Pfad hat. Er gehört root:root (0660),
+# Gruppe 0 öffnet ihn für devel, ebenso den SSH-Agent (siehe unten).
+
+host_os=$(uname -s)
+export DEVDOCK_DOCKER_SOCK DEVDOCK_DOCKER_GID
+if [[ $host_os == Darwin ]]; then
+  DEVDOCK_DOCKER_SOCK=/var/run/docker.sock
+  DEVDOCK_DOCKER_GID=0
+else
+  docker_sock=/var/run/docker.sock
+  if [[ ${DOCKER_HOST:-} == unix://* ]]; then
+    docker_sock=${DOCKER_HOST#unix://}
+  fi
+  [[ -S $docker_sock ]] || die "Docker-Socket $docker_sock nicht gefunden"
+  DEVDOCK_DOCKER_SOCK=$docker_sock
+  DEVDOCK_DOCKER_GID=$(stat -c %g "$docker_sock")
 fi
-[[ -S $docker_sock ]] || die "Docker-Socket $docker_sock nicht gefunden"
-export DEVDOCK_DOCKER_SOCK=$docker_sock
-export DEVDOCK_DOCKER_GID
-DEVDOCK_DOCKER_GID=$(stat -c %g "$docker_sock")
 
 # --- Status und Abriss -------------------------------------------------------
 #
@@ -303,7 +340,7 @@ image_sources=(
   bin/devdock-net bin/devdock-entrypoint
 )
 export DEVDOCK_SOURCE_HASH
-DEVDOCK_SOURCE_HASH=$(cd "$here" && sha256sum "${image_sources[@]}" 2>/dev/null | sha256sum | cut -c1-12) || true
+DEVDOCK_SOURCE_HASH=$(cd "$here" && checksum 256 "${image_sources[@]}" 2>/dev/null | checksum 256 | cut -c1-12) || true
 
 # Warum das Image nicht zum Repo passt, als Satz; leer, wenn es passt oder fehlt
 image_staleness() {
@@ -485,7 +522,14 @@ if ((sandbox)); then
   :
 elif [[ -n ${SSH_AUTH_SOCK:-} && -S $SSH_AUTH_SOCK ]]; then
   export DEVDOCK_SSH_AUTH_SOCK
-  DEVDOCK_SSH_AUTH_SOCK=$(readlink -f "$SSH_AUTH_SOCK")
+  if [[ $host_os == Darwin ]]; then
+    # Den launchd-Socket des Macs kann Docker Desktop nicht einbinden; es reicht
+    # den Agent unter diesem Pfad in der VM durch (root:root, 0660, daher die
+    # Gruppe 0 aus compose.docker.yml, das ohne Sandbox immer dabei ist)
+    DEVDOCK_SSH_AUTH_SOCK=/run/host-services/ssh-auth.sock
+  else
+    DEVDOCK_SSH_AUTH_SOCK=$(readlink -f "$SSH_AUTH_SOCK")
+  fi
   files+=(-f "$here/compose.ssh.yml")
   # Ein leerer Agent fällt auf dem Host nicht auf, weil ssh dort direkt die Keys
   # aus ~/.ssh nimmt. Im Container gibt es nur den Agent, ssh fragt nach dem Passwort.
@@ -614,7 +658,7 @@ fi
 slug=$(basename "$workspace")
 slug=${slug,,}
 slug=${slug//[^a-z0-9]/-}
-project="devdock-${slug}-$(printf %s "$workspace" | sha1sum | cut -c1-6)"
+project="devdock-${slug}-$(printf %s "$workspace" | checksum 1 | cut -c1-6)"
 # Die Offline-Sandbox ist ein eigenes Projekt: Sie läuft neben dem normalen
 # Container, und keiner der beiden ersetzt den anderen
 if ((sandbox)); then
@@ -756,6 +800,14 @@ init_home_volume() {
   note "devdock-home hat ${migrated[*]} übernommen; nach einem Blick hinein können sie weg: docker volume rm ${migrated[*]}"
 }
 
+# Schalter "Enable host networking" in den Einstellungen von Docker Desktop.
+# Fehlt die Datei (anderes Docker auf dem Mac), gibt es nichts zu bemängeln.
+docker_desktop_host_network() {
+  local settings="$HOME/Library/Group Containers/group.com.docker/settings-store.json"
+  [[ -f $settings ]] || return 0
+  grep -qE '"HostNetworkingEnabled": *true' "$settings"
+}
+
 # Die geteilten Volumes sind in compose.yml external und werden hier angelegt.
 compose_up() {
   local volume stale running image_id up_args=()
@@ -770,6 +822,12 @@ compose_up() {
   image_id=$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
   if ((sandbox)) && [[ -z $running ]]; then
     note "Offline-Sandbox: kein Netz außer localhost, ohne Docker-Socket und SSH-Agent; der Host erreicht keine Server darin"
+  fi
+  # Ohne die Einstellung ist network_mode host bei Docker Desktop das Netz der
+  # VM: Der Container kommt ins Internet, aber localhost meint nicht den Mac
+  if [[ $host_os == Darwin && -z $running ]] && ((!sandbox)) && [[ ! -f $ts_marker ]] \
+    && ! docker_desktop_host_network; then
+    note "Docker Desktop hat das Host-Netz aus, Server im Container sind auf dem Mac nicht unter localhost erreichbar (Settings → Resources → Network → Enable host networking)"
   fi
   if [[ -n $running && -n $image_id && $(docker inspect -f '{{.Image}}' "$running") != "$image_id" \
     && " $* " != *" --force-recreate "* ]]; then
