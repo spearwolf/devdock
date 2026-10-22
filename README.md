@@ -249,6 +249,12 @@ DEVDOCK_NEOVIM_CONFIG=https://github.com/you/nvim-config
 
 Wirksam wird ein neuer Wert mit `./devdock build`; Docker baut dabei erst ab dem Neovim-Layer neu. Im Home-Volume ändert das allein nichts, denn `devdock-entrypoint` kopiert nur, was dort ganz fehlt (siehe [Home-Volume](#home-volume)). Zum Wechseln im Container `rm -rf ~/.config/nvim ~/.local/share/nvim ~/.local/state/nvim`, dann `./devdock down` und `./devdock`. Weil alle Workspaces das Volume teilen, gilt die neue Config danach überall.
 
+### LLM-Proxy
+
+Ist auf dem Host `llm-proxy` installiert, kümmert sich `./devdock` beim Betreten des Containers (`./devdock`, `shell`, `exec`) darum: Läuft der Proxy nicht (`llm-proxy status`), startet es ihn mit `llm-proxy start`. Den Key nimmt es aus `LLM_PROXY_KEY` in der Shell des Hosts, sonst auf dem Mac aus dem Schlüsselbund (`security find-generic-password -s llm-proxy-key`). Er geht nur an die Shell, die tmux-Session oder das Kommando, das `./devdock` gerade öffnet; opencode liest ihn als `{env:LLM_PROXY_KEY}`. In `.env`, der Compose-Config und der Kommandozeile von `docker compose` taucht er nicht auf, `up` und Prozesse aus einem früheren Aufruf bekommen ihn nicht. Ohne `llm-proxy` auf dem Host ändert sich nichts, ebenso in der Offline-Sandbox, die den Proxy nicht erreicht. Fehlt nur der Key, startet der Container mit einem Hinweis ohne ihn.
+
+Erreichbar ist der Proxy im Container wie jeder Dienst des Hosts: im Host-Netz unter `localhost`, in einem Tailscale-Workspace unter `host.docker.internal`.
+
 ## Hinweise
 
 - Beim ersten `git clone git@github.com:…` fragt ssh einmal nach dem Host-Key. Die Bestätigung landet in `~/.ssh/known_hosts` im Home-Volume und gilt danach in jedem Container und Workspace. Ohne SSH-Agent geht Git über HTTPS und den gh-Credential-Helper (`git clone https://github.com/…`).

@@ -179,6 +179,10 @@ ENVIRONMENT
     DEVDOCK_CONFIG   directory for .env and generated .devdock/
                      instead of the devdock repo (must exist)
     DEVDOCK_ENV      file with the container variables, replaces .env
+    LLM_PROXY_KEY    only if llm-proxy is installed: key for the host's
+                     LLM proxy (macOS: else Keychain item llm-proxy-key);
+                     devdock starts the proxy if needed and hands the key
+                     to shell, tmux and exec only, never to .env
   Everything in .env lands in the container (template: .env.example):
     GH_TOKEN               gh and git over HTTPS without `gh auth login`
     ANTHROPIC_API_KEY      Claude Code without /login (also other API keys)
@@ -908,14 +912,39 @@ container_term() {
   fi
 }
 
+# Der LLM-Proxy des Hosts, falls llm-proxy installiert ist: Er wird bei Bedarf
+# gestartet, und sein Key (LLM_PROXY_KEY vom Host, sonst auf dem Mac aus dem
+# Schlüsselbund, Eintrag llm-proxy-key) geht nur an das, was devdock gerade
+# per exec öffnet (opencode liest {env:LLM_PROXY_KEY}), nie in .env oder die
+# Container-Config. Ohne llm-proxy und in der Offline-Sandbox, die den Proxy
+# nicht erreicht, passiert nichts.
+llm_proxy() {
+  command -v llm-proxy >/dev/null || return 0
+  ((!sandbox)) || return 0
+  llm-proxy status >/dev/null 2>&1 || llm-proxy start >&2 \
+    || note "LLM-Proxy läuft nicht, opencode im Container erreicht ihn nicht"
+  if [[ -z ${LLM_PROXY_KEY:-} && $host_os == Darwin ]]; then
+    LLM_PROXY_KEY=$(security find-generic-password -s llm-proxy-key -w 2>/dev/null) || true
+  fi
+  if [[ -n ${LLM_PROXY_KEY:-} ]]; then
+    # -e ohne Wert: Compose nimmt ihn aus der Umgebung, nicht aus der Kommandozeile
+    export LLM_PROXY_KEY
+    exec_env+=(-e LLM_PROXY_KEY)
+  else
+    note "kein LLM_PROXY_KEY (auf dem Mac: Schlüsselbund-Eintrag llm-proxy-key), starte ohne"
+  fi
+}
+
 in_container() {
-  local tty=() term
+  local tty=() term exec_env=()
   [[ -t 0 && -t 1 ]] || tty=(-T)
   compose_up
+  llm_proxy
   term=$(container_term)
   compose exec "${tty[@]}" \
     -e TERM="$term" \
     -e COLORTERM="${COLORTERM:-truecolor}" \
+    "${exec_env[@]}" \
     dev "$@"
 }
 
