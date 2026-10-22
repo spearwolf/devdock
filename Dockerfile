@@ -134,6 +134,10 @@ EOF
 # devdock-entrypoint an.
 RUN ln -s .config/ssh ~/.ssh
 
+# Vorlage der Starship-Config; devdock-entrypoint kopiert sie wie alles in skel
+# einmalig ins Volume, danach ist sie dort frei editierbar.
+COPY --chown=${USER_UID}:${USER_GID} config/starship.toml /opt/devdock/skel/.config/starship.toml
+
 # Optionale Tools installiert man im Container mit ihrem install-*-Script ins
 # Volume devdock-addons; das Image bringt nur die Scripts und Launcher mit.
 # Hermes Agent: Checkout, eigenes Python/Node/Chromium und Nutzerdaten in

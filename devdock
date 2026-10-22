@@ -329,7 +329,7 @@ shared_volumes=(devdock-home devdock-cache devdock-addons)
 # aktuellen ab, fehlt dem Image eine Änderung aus dem Repo. Basis-Image,
 # mise-Versionen und Neovim-Config deckt er nicht ab.
 image_sources=(
-  Dockerfile config/mise.toml config/bashrc
+  Dockerfile config/mise.toml config/bashrc config/starship.toml
   bin/install-hermes bin/hermes bin/install-openknowledge bin/ok bin/ok-autostart
   bin/devdock-net bin/devdock-entrypoint
 )

@@ -36,11 +36,6 @@ mkdir -p -m 0700 "$HOME/.config/ssh" || echo "devdock-entrypoint: ~/.config/ssh 
 mkdir -p "$HOME/.config/git" && [[ -w $HOME/.config/git ]] \
   || echo "devdock-entrypoint: ~/.config/git ist nicht beschreibbar, git config --global scheitert (beheben: docker run --rm --user 0 -v devdock-home:/h --entrypoint chown devdock:latest $(id -u):$(id -g) /h/config/git)" >&2
 
-# Die Starship-Config kommt aus dem devdock-Repo, einmalig; danach ist sie im
-# Volume frei editierbar.
-seed /opt/devdock/config/starship.toml "$HOME/.config/starship.toml" \
-  || echo "devdock-entrypoint: starship.toml nicht übernommen" >&2
-
 # Shell-Scripts des Workspaces, die config/bashrc sourct. .devdock/ ist lokaler
 # Zustand des Containers und gehört nicht ins Repo.
 if [[ -n ${DEVDOCK_WORKSPACE:-} ]]; then

@@ -78,8 +78,6 @@ services:
       # Optionale Tools (install-hermes, install-openknowledge, …), je eines pro
       # Unterverzeichnis; ~/.hermes, ~/.ok usw. sind im Image dorthin verlinkt
       - addons:/home/${DEVDOCK_USER}/.addons
-      # Configs aus dem devdock-Repo, im Image nach ~/.config verlinkt
-      - ./config:/opt/devdock/config:ro
 
 # Feste Namen: alle Workspaces teilen sich Caches (pnpm-Store, Go-Build-Cache,
 # Playwright-Browser), das Home (~/.config samt gh-Login, ~/.local samt
