@@ -17,6 +17,66 @@ Neovim startet mit [nvim-config-next](https://github.com/spearwolf/nvim-config-n
 
 Ubuntu 26.04 LTS ist die Basis aus genau einem Grund: Die Chromium-Binaries, die Playwright herunterlädt, laufen dort ohne Nacharbeit. Andere Gründe gab es nicht. Eine andere, deutlich schlankere Distro als Basis ist deshalb durchaus denkbar, geplant ist ein Wechsel derzeit aber nicht.
 
+## Architektur zur Laufzeit
+
+```mermaid
+flowchart LR
+  subgraph HOST["Host: Linux oder macOS mit Docker Desktop"]
+    direction TB
+    CLI(["./devdock"])
+    WSA["~/code/foo<br/>Workspace A"]
+    WSB["~/code/bar<br/>Workspace B"]
+    ENV[".env<br/>Config, landet im Container-Env"]
+    SEC["secrets/<br/>systemd-creds · Keychain"]
+    RES["Docker-Socket · SSH-Agent"]
+    RO["read-only: host.gitconfig · git/ignore<br/>tmux.conf · Wayland · /dev/dri"]
+  end
+
+  subgraph VOLS["Docker-Volumes, geteilt von allen Workspaces"]
+    direction TB
+    HOME[("devdock-home<br/>~/.config · ~/.local · ~/.claude")]
+    CACHE[("devdock-cache<br/>~/.cache")]
+    ADDONS[("devdock-addons<br/>~/.addons")]
+  end
+
+  subgraph PA["Projekt devdock-foo-…"]
+    DEVA["dev<br/>devdock:latest<br/>network_mode: host"]
+  end
+
+  subgraph PO["Projekt devdock-foo-…-offline"]
+    DEVO["dev<br/>Offline-Sandbox<br/>network_mode: none"]
+  end
+
+  subgraph PB["Projekt devdock-bar-… mit Tailscale"]
+    TS["tailscale<br/>Sidecar"]
+    DEVB["dev<br/>im Netz des Sidecars"]
+    TSS[("tailscale-state<br/>nur --persistent")]
+  end
+
+  CLI -. "compose up / exec" .-> PA & PO & PB
+
+  WSA == "Bind-Mount, gleicher Pfad" ==> DEVA
+  WSA == "Bind-Mount" ==> DEVO
+  WSB == "Bind-Mount" ==> DEVB
+
+  VOLS --- PA & PO & PB
+
+  ENV -- "env_file" --> DEVA & DEVO & DEVB
+  SEC -- "exec -e, nur Shell/tmux/exec" --> DEVA & DEVB
+  SEC -- "TS_AUTHKEY" --> TS
+  RES --> DEVA & DEVB
+  RO --> DEVA & DEVO & DEVB
+
+  TSS --- TS
+  TS <-- "Tailnet" --> NET((Internet))
+  DEVA <--> NET
+```
+
+- **Ein Container pro Workspace.** Jeder Workspace ist ein eigenes Compose-Projekt mit einem `dev`-Container aus dem gemeinsamen Image `devdock:latest`. Der Workspace hängt unter demselben Pfad wie auf dem Host darin. `--offline-sandbox` startet daneben ein zweites Projekt (`…-offline`) für denselben Workspace, ohne Netz, Docker-Socket, SSH-Agent und Secrets aus dem Store (was in `.env` steht, bekommt sie trotzdem).
+- **Geteilt wird über drei Volumes.** `devdock-home` (Logins, Shell-History, Neovim, Claude Code), `devdock-cache` und `devdock-addons` hängen in jedem Container. Ein `gh auth login` oder `/login` gilt damit für alle Workspaces. Nur `tailscale-state` gehört einem einzelnen Projekt.
+- **Netz.** Normal teilt `dev` das Netz des Hosts (`localhost` ist beidseitig derselbe). Mit `devdock tailscale on` hängt `dev` im Netz-Namespace eines Sidecars, die Sandbox hat gar keins.
+- **Config und Secrets.** `.env` geht als Variablen in jeden `dev`-Container, Secrets aus `secrets/` nur per `exec -e` an Shell, tmux und `exec`, `TS_AUTHKEY` nur an den Sidecar. Vom Host kommen außerdem read-only die gefilterte Git-Config, tmux-Config und, falls vorhanden, Wayland und GPU. `.env` und `secrets/` selbst sind nie eingebunden und werden verdeckt, falls sie im Workspace liegen (siehe [Secrets](#secrets)).
+
 ## Benutzung
 
 ```bash
