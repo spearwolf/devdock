@@ -141,7 +141,7 @@ TAILSCALE (this workspace)
   tailscale off Back to the host network. A persistent identity is kept.
   tailscale login
                 Start the workspace and print the login URL (not needed with
-                TS_AUTHKEY in .env).
+                TS_AUTHKEY, see SECRETS).
   tailscale logout
                 Stop the workspace and log the node out. Persistent nodes
                 stay listed in the tailnet until an admin removes them.
@@ -153,6 +153,30 @@ TAILSCALE (this workspace)
                 container's network; use `tailscale off` or `devdock down`.
                   devdock tailscale status
                   devdock tailscale ping some-host
+
+SECRETS (tokens and API keys, instead of plain text in .env)
+  Stored one by one under secrets/ next to .env (DEVDOCK_CONFIG), encrypted
+  with systemd-creds (Linux, systemd 256+) or in the macOS Keychain. They go
+  to shell, tmux and exec only, never into the container config; one that
+  isn't stored isn't set at all. A host variable of the same name wins.
+  TS_AUTHKEY goes to the Tailscale sidecar instead, LLM_PROXY_KEY only
+  with llm-proxy. Nothing reaches the offline sandbox.
+
+  secret set NAME
+                Store NAME; asks without echo, or reads the first line of
+                stdin. Backend: DEVDOCK_SECRET_BACKEND=systemd-creds,
+                keychain or file (plain text, mode 0600).
+                  devdock secret set GH_TOKEN
+                  claude setup-token, then devdock secret set
+                  CLAUDE_CODE_OAUTH_TOKEN
+  secret list   Names and backends, never values (the default). Warns about
+                known secrets still in plain text in .env.
+  secret import Move the known secrets from .env into the store; .env keeps
+                a comment instead of the value.
+  secret rm NAME...
+                Delete them.
+                New values reach a running tmux session only after
+                `devdock down`.
 
 SETUP AND CLEANUP
   destroy [-y] [--volumes]
@@ -179,15 +203,26 @@ ENVIRONMENT
     DEVDOCK_CONFIG   directory for .env and generated .devdock/
                      instead of the devdock repo (must exist)
     DEVDOCK_ENV      file with the container variables, replaces .env
+    DEVDOCK_SECRET_BACKEND
+                     backend for `secret set`: systemd-creds, keychain,
+                     file (default: keychain on macOS, else systemd-creds
+                     if installed, else file)
     LLM_PROXY_KEY    only if llm-proxy is installed: key for the host's
-                     LLM proxy (macOS: else Keychain item llm-proxy-key);
-                     devdock starts the proxy if needed and hands the key
-                     to shell, tmux and exec only, never to .env
-  Everything in .env lands in the container (template: .env.example):
+                     LLM proxy (else `secret set LLM_PROXY_KEY`, else
+                     macOS Keychain item llm-proxy-key); devdock starts
+                     the proxy if needed and hands the key to shell, tmux
+                     and exec only, never to .env
+  Secrets for the store (see SECRETS; in .env they still work, as plain
+  text in the container config):
     GH_TOKEN               gh and git over HTTPS without `gh auth login`
-    ANTHROPIC_API_KEY      Claude Code without /login (also other API keys)
-    DEVDOCK_NEOVIM_CONFIG  git URL of the Neovim config, used by `build`
+    CLAUDE_CODE_OAUTH_TOKEN
+                           Claude Code on your subscription, from
+                           `claude setup-token` on the host
+    ANTHROPIC_API_KEY      Claude Code via the API (wins over the token)
+    OPENAI_API_KEY, OPENROUTER_API_KEY, GREENPT_API_KEY, INFOMANIAK_API_KEY
     TS_AUTHKEY             reusable Tailscale auth key, skips the login URL
+  Everything in .env lands in the container (template: .env.example):
+    DEVDOCK_NEOVIM_CONFIG  git URL of the Neovim config, used by `build`
     TS_EXTRA_ARGS          extra `tailscale up` flags, e.g. --shields-up
   Picked up from the host automatically, when present: the SSH agent
   socket (SSH_AUTH_SOCK; not the host's ~/.ssh, no keys), Wayland display
@@ -230,6 +265,9 @@ CHEAT SHEET
                               (pnpm install, playwright install); the
                               sandbox sees the same workspace and caches
   Separate config per client  DEVDOCK_ENV=~/secrets/work.env devdock
+  Claude on your subscription claude setup-token on the host, then
+                              devdock secret set CLAUDE_CODE_OAUTH_TOKEN
+  Get tokens out of .env      devdock secret import
   Free disk space             devdock destroy (keeps logins and caches)
   Start over completely       devdock destroy --volumes
 
@@ -295,6 +333,268 @@ checksum() {
   fi
 }
 
+# --- Lokale Config -----------------------------------------------------------
+#
+# .env und das generierte .devdock/ liegen im devdock-Repo oder, mit
+# DEVDOCK_CONFIG, komplett dort; ein Rückgriff aufs Repo findet dann nicht statt.
+# DEVDOCK_ENV ersetzt nur die .env. Beide müssen existieren, ein Tippfehler
+# soll nicht still zu einem Container ohne Variablen führen.
+
+config_dir=$here
+if [[ -n ${DEVDOCK_CONFIG:-} ]]; then
+  [[ -d $DEVDOCK_CONFIG ]] || die "DEVDOCK_CONFIG '$DEVDOCK_CONFIG' ist kein Verzeichnis"
+  config_dir=$(readlink -f "$DEVDOCK_CONFIG")
+fi
+
+export DEVDOCK_ENV_FILE=$config_dir/.env
+if [[ -n ${DEVDOCK_ENV:-} ]]; then
+  [[ -f $DEVDOCK_ENV ]] || die "DEVDOCK_ENV '$DEVDOCK_ENV' ist keine Datei"
+  DEVDOCK_ENV_FILE=$(readlink -f "$DEVDOCK_ENV")
+fi
+
+# --- Secrets -----------------------------------------------------------------
+#
+# Tokens und API-Keys liegen statt im Klartext in .env einzeln unter
+# $config_dir/secrets/, die Endung nennt das Backend:
+# - NAME.cred      systemd-creds --user, verschlüsselt mit dem Host-Key (und
+#                  dem TPM, falls vorhanden), an User und Maschine gebunden
+# - NAME.keychain  macOS: leere Markerdatei, der Wert liegt im Schlüsselbund
+#                  (Dienst devdock-NAME, Account das secrets-Verzeichnis)
+# - NAME.secret    Klartext mit 0600, nur als ausdrücklicher Rückfall
+# Ein gespeichertes Secret geht wie LLM_PROXY_KEY nur an das, was devdock per
+# exec öffnet (Shell, tmux, exec), nie in die Container-Config. Was nicht
+# gespeichert oder leer ist, wird gar nicht erst gesetzt. TS_AUTHKEY ist die
+# Ausnahme: Er gehört dem Sidecar und geht per Interpolation in dessen Config.
+# Gesucht wird ohne Docker, devdock secret funktioniert deshalb auch ohne Daemon.
+
+host_os=$(uname -s)
+secrets_dir=$config_dir/secrets
+
+# Was "devdock secret import" aus .env übernimmt und wovor der Start warnt,
+# solange es dort im Klartext steht. Speichern lässt sich jeder Name.
+known_secrets=(GH_TOKEN ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN OPENAI_API_KEY
+  OPENROUTER_API_KEY GREENPT_API_KEY INFOMANIAK_API_KEY LLM_PROXY_KEY TS_AUTHKEY)
+
+secret_check_name() {
+  [[ $1 =~ ^[A-Z_][A-Z0-9_]*$ ]] || die "'$1' ist kein Variablenname (Großbuchstaben, Ziffern, _)"
+  case $1 in
+    DEVDOCK_* | PATH | HOME | USER | SHELL | TERM | COLORTERM)
+      die "$1 steuert devdock oder die Shell und ist kein Secret" ;;
+  esac
+}
+
+# Backend für ein neues Secret: DEVDOCK_SECRET_BACKEND, sonst das beste vorhandene
+secret_backend() {
+  local backend=${DEVDOCK_SECRET_BACKEND:-}
+  if [[ -z $backend ]]; then
+    if [[ $host_os == Darwin ]]; then
+      backend=keychain
+    elif command -v systemd-creds >/dev/null; then
+      backend=systemd-creds
+    else
+      backend=file
+    fi
+  fi
+  case $backend in
+    systemd-creds | keychain | file) echo "$backend" ;;
+    *) die "DEVDOCK_SECRET_BACKEND '$backend' gibt es nicht (systemd-creds, keychain, file)" ;;
+  esac
+}
+
+# Namen aller gespeicherten Secrets, je einer pro Zeile
+secret_names() {
+  local file name
+  [[ -d $secrets_dir ]] || return 0
+  for file in "$secrets_dir"/*.cred "$secrets_dir"/*.keychain "$secrets_dir"/*.secret; do
+    [[ -f $file ]] || continue
+    name=${file##*/}
+    echo "${name%.*}"
+  done | sort -u
+}
+
+secret_backend_of() {
+  if [[ -f $secrets_dir/$1.cred ]]; then
+    echo systemd-creds
+  elif [[ -f $secrets_dir/$1.keychain ]]; then
+    echo keychain
+  elif [[ -f $secrets_dir/$1.secret ]]; then
+    echo file
+  fi
+}
+
+# Wert eines gespeicherten Secrets auf stdout; scheitert, wenn es fehlt
+secret_read() {
+  local name=$1 value
+  case $(secret_backend_of "$name") in
+    systemd-creds)
+      systemd-creds --user decrypt --name="$name" "$secrets_dir/$name.cred" - ;;
+    keychain)
+      security find-generic-password -s "devdock-$name" -a "$secrets_dir" -w ;;
+    file)
+      IFS= read -r value <"$secrets_dir/$name.secret" || [[ -n $value ]]
+      printf '%s\n' "$value" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Entfernt NAME aus allen Backends außer KEEP
+secret_forget() {
+  local name=$1 keep=${2:-}
+  [[ $keep == systemd-creds ]] || rm -f "$secrets_dir/$name.cred"
+  [[ $keep == file ]] || rm -f "$secrets_dir/$name.secret"
+  if [[ $keep != keychain && -f $secrets_dir/$name.keychain ]]; then
+    security delete-generic-password -s "devdock-$name" -a "$secrets_dir" >/dev/null 2>&1 || true
+    rm -f "$secrets_dir/$name.keychain"
+  fi
+}
+
+# secret_write NAME VALUE
+secret_write() {
+  local name=$1 value=$2 backend
+  backend=$(secret_backend)
+  (umask 077 && mkdir -p "$secrets_dir")
+  case $backend in
+    systemd-creds)
+      # Über eine Pipe, der Wert taucht nicht in der Prozessliste auf
+      if ! printf %s "$value" | (umask 077 && systemd-creds --user encrypt --name="$name" \
+        - "$secrets_dir/$name.cred.new"); then
+        rm -f "$secrets_dir/$name.cred.new"
+        die "systemd-creds konnte $name nicht verschlüsseln (braucht systemd 256+ und systemd-creds.socket); unverschlüsselt: DEVDOCK_SECRET_BACKEND=file devdock secret set $name"
+      fi
+      mv "$secrets_dir/$name.cred.new" "$secrets_dir/$name.cred"
+      ;;
+    keychain)
+      # security nimmt den Wert nur als Argument; er steht dabei kurz in der
+      # Prozessliste des eigenen Macs
+      security add-generic-password -U -s "devdock-$name" -a "$secrets_dir" -w "$value" \
+        || die "$name ließ sich nicht im Schlüsselbund ablegen"
+      : >"$secrets_dir/$name.keychain"
+      ;;
+    file)
+      (umask 077 && printf '%s\n' "$value" >"$secrets_dir/$name.secret.new")
+      mv "$secrets_dir/$name.secret.new" "$secrets_dir/$name.secret"
+      note "$name liegt unverschlüsselt in $secrets_dir/$name.secret (nur für dich lesbar)"
+      ;;
+  esac
+  secret_forget "$name" "$backend"
+  echo "$name gespeichert ($backend)"
+}
+
+# Wert von NAME aus der .env, ohne Quotes; leer, wenn er fehlt
+env_file_value() {
+  local name=$1 line value=
+  [[ -f $DEVDOCK_ENV_FILE ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?$name=(.*)$ ]]; then
+      value=${BASH_REMATCH[2]%$'\r'}
+      if [[ $value =~ ^\"(.*)\"[[:space:]]*$ || $value =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+        value=${BASH_REMATCH[1]}
+      else
+        value=${value%%[[:space:]]#*}
+        value=${value%"${value##*[![:space:]]}"}
+      fi
+    fi
+  done <"$DEVDOCK_ENV_FILE"
+  printf %s "$value"
+}
+
+# Die bekannten Secrets, die noch mit Wert in der .env stehen
+plaintext_secrets() {
+  local name
+  for name in "${known_secrets[@]}"; do
+    [[ -n $(env_file_value "$name") ]] && echo "$name"
+  done
+  return 0
+}
+
+secret_cmd() {
+  local sub=${1:-list} name value names
+  (($#)) && shift
+  case $sub in
+    set)
+      [[ $# -eq 1 ]] || die "secret set braucht genau einen Namen, z. B. devdock secret set GH_TOKEN"
+      name=$1
+      secret_check_name "$name"
+      # Interaktiv ohne Echo, sonst die erste Zeile von stdin (pass show … | devdock secret set …)
+      if [[ -t 0 ]]; then
+        IFS= read -rsp "$name: " value
+        echo >&2
+      else
+        IFS= read -r value || true
+      fi
+      value=${value%$'\r'}
+      [[ -n $value ]] || die "leerer Wert, $name bleibt, wie es ist (löschen: devdock secret rm $name)"
+      secret_write "$name" "$value"
+      ;;
+    rm)
+      (($#)) || die "secret rm braucht einen Namen"
+      for name; do
+        secret_check_name "$name"
+        [[ -n $(secret_backend_of "$name") ]] || { note "$name ist nicht gespeichert"; continue; }
+        secret_forget "$name"
+        echo "$name gelöscht"
+      done
+      ;;
+    list)
+      names=$(secret_names)
+      if [[ -z $names ]]; then
+        echo "keine Secrets in $secrets_dir"
+      else
+        for name in $names; do
+          printf '%-26s %s\n' "$name" "$(secret_backend_of "$name")"
+        done
+      fi
+      names=$(plaintext_secrets)
+      [[ -z $names ]] || note "im Klartext in $DEVDOCK_ENV_FILE:" $names "(übernehmen: devdock secret import)"
+      ;;
+    import)
+      # Bekannte Secrets aus der .env in den Store; dort bleibt nur ein Kommentar
+      names=$(plaintext_secrets)
+      [[ -n $names ]] || { echo "keine Secrets mit Wert in $DEVDOCK_ENV_FILE"; return 0; }
+      for name in $names; do
+        secret_write "$name" "$(env_file_value "$name")"
+      done
+      local line tmp=$DEVDOCK_ENV_FILE.devdock-import
+      (umask 077 && : >"$tmp")
+      while IFS= read -r line || [[ -n $line ]]; do
+        for name in $names; do
+          if [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?$name= ]]; then
+            line="# $name: im Secret-Store (devdock secret list)"
+            break
+          fi
+        done
+        printf '%s\n' "$line" >>"$tmp"
+      done <"$DEVDOCK_ENV_FILE"
+      mv "$tmp" "$DEVDOCK_ENV_FILE"
+      echo "aus $DEVDOCK_ENV_FILE entfernt:" $names
+      ;;
+    *) die "unbekannt: secret $sub (set, rm, list, import)" ;;
+  esac
+}
+
+if [[ $cmd == secret ]]; then
+  secret_cmd "$@"
+  exit 0
+fi
+
+# Hängt für jedes gespeicherte Secret -e NAME an exec_env (aus in_container).
+# Eine Variable der Host-Shell schlägt den Store, ein leerer Wert fehlt ganz.
+# TS_AUTHKEY bekommt der Sidecar (compose_up), LLM_PROXY_KEY llm_proxy().
+secret_env() {
+  local name value
+  ((!sandbox)) || return 0
+  for name in $(secret_names); do
+    case $name in TS_AUTHKEY | LLM_PROXY_KEY) continue ;; esac
+    value=${!name:-}
+    if [[ -z $value ]]; then
+      value=$(secret_read "$name") || { note "$name ließ sich nicht lesen, der Container bekommt es nicht"; continue; }
+    fi
+    [[ -n $value ]] || continue
+    export "$name=$value"
+    exec_env+=(-e "$name")
+  done
+}
+
 # --- Host-Docker-Daemon ------------------------------------------------------
 #
 # Linux: der Socket des Hosts samt dessen Gruppe. macOS: Docker Desktop lässt
@@ -303,7 +603,6 @@ checksum() {
 # wenn der Mac selbst keinen unter diesem Pfad hat. Er gehört root:root (0660),
 # Gruppe 0 öffnet ihn für devel, ebenso den SSH-Agent (siehe unten).
 
-host_os=$(uname -s)
 export DEVDOCK_DOCKER_SOCK DEVDOCK_DOCKER_GID
 if [[ $host_os == Darwin ]]; then
   DEVDOCK_DOCKER_SOCK=/var/run/docker.sock
@@ -516,25 +815,6 @@ if ((sandbox)); then
   files+=(-f "$here/compose.offline.yml")
 else
   files+=(-f "$here/compose.docker.yml")
-fi
-
-# --- Lokale Config -----------------------------------------------------------
-#
-# .env und das generierte .devdock/ liegen im devdock-Repo oder, mit
-# DEVDOCK_CONFIG, komplett dort; ein Rückgriff aufs Repo findet dann nicht statt.
-# DEVDOCK_ENV ersetzt nur die .env. Beide müssen existieren, ein Tippfehler
-# soll nicht still zu einem Container ohne Variablen führen.
-
-config_dir=$here
-if [[ -n ${DEVDOCK_CONFIG:-} ]]; then
-  [[ -d $DEVDOCK_CONFIG ]] || die "DEVDOCK_CONFIG '$DEVDOCK_CONFIG' ist kein Verzeichnis"
-  config_dir=$(readlink -f "$DEVDOCK_CONFIG")
-fi
-
-export DEVDOCK_ENV_FILE=$config_dir/.env
-if [[ -n ${DEVDOCK_ENV:-} ]]; then
-  [[ -f $DEVDOCK_ENV ]] || die "DEVDOCK_ENV '$DEVDOCK_ENV' ist keine Datei"
-  DEVDOCK_ENV_FILE=$(readlink -f "$DEVDOCK_ENV")
 fi
 
 # --- SSH-Agent ---------------------------------------------------------------
@@ -874,6 +1154,17 @@ compose_up() {
     up_args+=(--no-recreate)
     note "der Container läuft noch auf dem alten Image und bleibt dabei; das neue übernimmt er nach devdock down"
   fi
+  if [[ -z $running ]]; then
+    stale=$(plaintext_secrets)
+    [[ -z $stale ]] || note "im Klartext in $DEVDOCK_ENV_FILE:" $stale "(in den Secret-Store: devdock secret import)"
+  fi
+  # Der Auth-Key aus dem Store geht per Interpolation an den Sidecar
+  # (compose.tailscale.yml); eine Variable der Host-Shell oder .env schlägt ihn
+  if ((!sandbox)) && [[ -f $ts_marker && -z ${TS_AUTHKEY:-} && -z $(env_file_value TS_AUTHKEY) \
+    && -n $(secret_backend_of TS_AUTHKEY) ]]; then
+    TS_AUTHKEY=$(secret_read TS_AUTHKEY) || note "TS_AUTHKEY ließ sich nicht aus dem Secret-Store lesen"
+    export TS_AUTHKEY
+  fi
   docker volume inspect devdock-home >/dev/null 2>&1 || init_home_volume
   for volume in "${shared_volumes[@]}"; do
     docker volume inspect "$volume" >/dev/null 2>&1 || docker volume create "$volume" >/dev/null
@@ -913,16 +1204,19 @@ container_term() {
 }
 
 # Der LLM-Proxy des Hosts, falls llm-proxy installiert ist: Er wird bei Bedarf
-# gestartet, und sein Key (LLM_PROXY_KEY vom Host, sonst auf dem Mac aus dem
-# Schlüsselbund, Eintrag llm-proxy-key) geht nur an das, was devdock gerade
-# per exec öffnet (opencode liest {env:LLM_PROXY_KEY}), nie in .env oder die
-# Container-Config. Ohne llm-proxy und in der Offline-Sandbox, die den Proxy
-# nicht erreicht, passiert nichts.
+# gestartet, und sein Key (LLM_PROXY_KEY vom Host, sonst aus dem Secret-Store,
+# sonst auf dem Mac aus dem alten Schlüsselbund-Eintrag llm-proxy-key) geht
+# nur an das, was devdock gerade per exec öffnet (opencode liest
+# {env:LLM_PROXY_KEY}), nie in .env oder die Container-Config. Ohne llm-proxy
+# und in der Offline-Sandbox, die den Proxy nicht erreicht, passiert nichts.
 llm_proxy() {
   command -v llm-proxy >/dev/null || return 0
   ((!sandbox)) || return 0
   llm-proxy status >/dev/null 2>&1 || llm-proxy start >&2 \
     || note "LLM-Proxy läuft nicht, opencode im Container erreicht ihn nicht"
+  if [[ -z ${LLM_PROXY_KEY:-} && -n $(secret_backend_of LLM_PROXY_KEY) ]]; then
+    LLM_PROXY_KEY=$(secret_read LLM_PROXY_KEY) || note "LLM_PROXY_KEY ließ sich nicht aus dem Secret-Store lesen"
+  fi
   if [[ -z ${LLM_PROXY_KEY:-} && $host_os == Darwin ]]; then
     LLM_PROXY_KEY=$(security find-generic-password -s llm-proxy-key -w 2>/dev/null) || true
   fi
@@ -931,7 +1225,7 @@ llm_proxy() {
     export LLM_PROXY_KEY
     exec_env+=(-e LLM_PROXY_KEY)
   else
-    note "kein LLM_PROXY_KEY (auf dem Mac: Schlüsselbund-Eintrag llm-proxy-key), starte ohne"
+    note "kein LLM_PROXY_KEY (devdock secret set LLM_PROXY_KEY), starte ohne"
   fi
 }
 
@@ -940,6 +1234,7 @@ in_container() {
   [[ -t 0 && -t 1 ]] || tty=(-T)
   compose_up
   llm_proxy
+  secret_env
   term=$(container_term)
   compose exec "${tty[@]}" \
     -e TERM="$term" \

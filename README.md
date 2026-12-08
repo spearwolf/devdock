@@ -35,6 +35,7 @@ Ubuntu 26.04 LTS ist die Basis aus genau einem Grund: Die Chromium-Binaries, die
 ./devdock ports              # erreichbare Server aller laufenden Workspaces
 ./devdock tailscale on       # Workspace ins Tailnet (siehe Tailscale)
 ./devdock --offline-sandbox  # zweiter Container ohne Internet, neben dem normalen (siehe Offline-Sandbox)
+./devdock secret set GH_TOKEN # Token verschlüsselt ablegen statt in .env (siehe Secrets)
 ./devdock destroy            # alle devdock-Container und das Image löschen (fragt nach)
 ./devdock --help             # alle Kommandos mit Beispielen und Cheat Sheet (englisch)
 ```
@@ -124,9 +125,9 @@ Der Container sieht die Git-Config in zwei Ebenen. Kein Verzeichnis des Hosts is
 
 Früher konnte eine `./gitconfig` im Config-Verzeichnis read/write eingebunden werden, und zwar samt dem ganzen Verzeichnis. Liegt noch eine dort, übernimmt `./devdock` sie beim nächsten Start einmalig nach `~/.config/git/config` im Volume (sofern dort noch keine liegt) und benennt sie in `gitconfig.migrated` um.
 
-`delta` ist installiert, damit `core.pager` und `interactive.diffFilter` funktionieren. `gh` liegt zusätzlich unter `/usr/bin/gh`, weil der Credential-Helper diesen festen Pfad aufruft. Die Anmeldung läuft entweder über `GH_TOKEN` in `.env` oder einmalig über `gh auth login` im Container (das Token landet dann in `~/.config/gh` im Volume `devdock-home`).
+`delta` ist installiert, damit `core.pager` und `interactive.diffFilter` funktionieren. `gh` liegt zusätzlich unter `/usr/bin/gh`, weil der Credential-Helper diesen festen Pfad aufruft. Die Anmeldung läuft entweder über `GH_TOKEN` im [Secret-Store](#secrets) (`./devdock secret set GH_TOKEN`) oder einmalig über `gh auth login` im Container (das Token landet dann in `~/.config/gh` im Volume `devdock-home`).
 
-Claude Code (`claude`) kommt ebenfalls über mise. Angemeldet wird einmalig mit `/login` im Container, alternativ per `ANTHROPIC_API_KEY` in `.env`. `CLAUDE_CONFIG_DIR` zeigt auf `~/.claude`, damit auch die `.claude.json` im Volume `devdock-home` landet und nicht im flüchtigen Home. Der eingebaute Auto-Updater ist abgeschaltet (`DISABLE_AUTOUPDATER=1`), neue Versionen bringt `./devdock build --upgrade` wie bei allen mise-Tools.
+Claude Code (`claude`) kommt ebenfalls über mise. Angemeldet wird einmalig mit `/login` im Container. Ohne Login im Container geht es über den [Secret-Store](#secrets): `claude setup-token` auf dem Host erzeugt ein langlebiges OAuth-Token für die eigene Subscription, `./devdock secret set CLAUDE_CODE_OAUTH_TOKEN` legt es ab. Alternativ rechnet `ANTHROPIC_API_KEY` über die API ab; ist er gesetzt, gewinnt er gegen das Token. `CLAUDE_CONFIG_DIR` zeigt auf `~/.claude`, damit auch die `.claude.json` im Volume `devdock-home` landet und nicht im flüchtigen Home. Der eingebaute Auto-Updater ist abgeschaltet (`DISABLE_AUTOUPDATER=1`), neue Versionen bringt `./devdock build --upgrade` wie bei allen mise-Tools.
 
 ## Optionale Tools
 
@@ -182,7 +183,7 @@ devdock tailscale off            # zurück ins Host-Netz
 
 `on` und `off` ändern nur `<workspace>/.devdock/tailscale` (ein Port pro Zeile, `#` für Kommentare, von Hand editierbar). Wirksam wird das beim nächsten `devdock`, das den Container dafür neu erstellt; laufende tmux-Sessions enden dabei. `on` mit Ports ersetzt die Liste, ohne Ports bleibt sie.
 
-Jeder Workspace ist ein eigener Node namens `devdock-<workspace>` (auf 63 Zeichen gekürzt). Bis zum Login wartet der Sidecar (`TS_BOOT_TIMEOUT`); `dev` erreicht bis dahin das Internet, aber nicht das Tailnet. Mit `TS_AUTHKEY` in `.env` meldet sich ein Workspace ohne Login-URL an; weil `.env` für alle Workspaces gilt, muss der Key *reusable* sein. Er landet nur im Sidecar, nicht im Environment von `dev`. Auth-Keys darf allerdings nur erzeugen, wer im Tailnet eine Admin-Rolle hat.
+Jeder Workspace ist ein eigener Node namens `devdock-<workspace>` (auf 63 Zeichen gekürzt). Bis zum Login wartet der Sidecar (`TS_BOOT_TIMEOUT`); `dev` erreicht bis dahin das Internet, aber nicht das Tailnet. Mit `TS_AUTHKEY` im [Secret-Store](#secrets) (oder in `.env`) meldet sich ein Workspace ohne Login-URL an; weil der Key für alle Workspaces gilt, muss der Key *reusable* sein. Er landet nur im Sidecar, nicht im Environment von `dev`. Auth-Keys darf allerdings nur erzeugen, wer im Tailnet eine Admin-Rolle hat.
 
 Per Default ist der Node **ephemeral**: `tailscaled` hält seinen Zustand im Speicher, meldet sich beim Anhalten selbst ab, und Tailscale entfernt ihn spätestens eine Stunde, nachdem er offline gegangen ist. Im Tailnet bleibt so nichts zurück, auch ohne Admin-Rechte. Dafür braucht jeder neue Container (nach `devdock down`, Reboot oder Image-Update) einen neuen Login. Startet ein Workspace, bevor sein alter Node verschwunden ist, hängt Tailscale an den Namen ein Suffix an.
 
@@ -222,7 +223,7 @@ OpenKnowledge startet in der Sandbox nicht automatisch, und `ok activate` verwei
 
 ## Umgebungsvariablen
 
-`cp .env.example .env` und ausfüllen. Alles aus `.env` landet als Umgebungsvariable im Container. `.env` und `.devdock/` sind gitignored.
+`cp .env.example .env` und ausfüllen. Alles aus `.env` landet als Umgebungsvariable im Container, in dessen Config und damit auch in `docker inspect`. Tokens und API-Keys gehören deshalb in den [Secret-Store](#secrets). `.env`, `secrets/` und `.devdock/` sind gitignored.
 
 Zwei Variablen auf dem Host verlegen die lokale Config aus dem Repo heraus:
 
@@ -238,6 +239,32 @@ Relative Pfade gelten ab dem aktuellen Verzeichnis.
 
 `./devdock` reicht die gewählte `.env` außerdem als `--env-file` an Compose weiter. Ihre Variablen stehen damit auch beim Build bereit, was `DEVDOCK_NEOVIM_CONFIG` braucht. Gibt es die Datei nicht, liest Compose gar keine, auch nicht die `.env` im Repo.
 
+### Secrets
+
+Tokens und API-Keys liegen einzeln unter `secrets/` neben der `.env` (also im Repo oder in `DEVDOCK_CONFIG`), nicht im Klartext in `.env`:
+
+```bash
+./devdock secret set GH_TOKEN                  # fragt ohne Echo nach dem Wert
+pass show openrouter | ./devdock secret set OPENROUTER_API_KEY   # oder erste Zeile von stdin
+./devdock secret list                          # Namen und Backend, nie Werte
+./devdock secret import                        # bekannte Secrets aus .env übernehmen
+./devdock secret rm OPENAI_API_KEY
+```
+
+Das Backend wählt `./devdock` beim Speichern, die Endung der Datei merkt es sich:
+
+| Backend | Datei | Wann |
+| --- | --- | --- |
+| `systemd-creds` | `NAME.cred` | Linux mit `systemd-creds` (systemd 256+ für `--user`, etwa Fedora 41+, CachyOS). Verschlüsselt mit dem Host-Key in `/var/lib/systemd/credential.secret` und, falls vorhanden, dem TPM2; an User und Maschine gebunden. |
+| `keychain` | `NAME.keychain` (leer) | macOS. Der Wert liegt im Schlüsselbund, Dienst `devdock-NAME`. |
+| `file` | `NAME.secret` | Rückfall ohne beides, Klartext mit `0600`. `./devdock` sagt beim Speichern dazu, dass er unverschlüsselt ist. |
+
+`DEVDOCK_SECRET_BACKEND` erzwingt eines davon. Scheitert `systemd-creds`, etwa weil `systemd-creds.socket` fehlt, bricht `secret set` ab, statt still auf Klartext auszuweichen. Die Verschlüsselung schützt gegen Backups, kopierte Home-Verzeichnisse und ein versehentliches `git add`, nicht gegen Prozesse desselben Users: Die dürfen genauso entschlüsseln.
+
+Ein gespeichertes Secret geht wie der Key des [LLM-Proxys](#llm-proxy) nur an die Shell, die tmux-Session oder das Kommando, das `./devdock` gerade öffnet (`compose exec -e NAME`). In der Container-Config, in `docker inspect` und in Prozessen wie `ok-autostart`, die der Entrypoint startet, taucht es nicht auf. Was nicht gespeichert ist oder leer, setzt `./devdock` gar nicht. Steht dieselbe Variable in der Shell des Hosts, gewinnt die. Ausnahmen: `TS_AUTHKEY` geht per Interpolation an den Tailscale-Sidecar (eine Angabe in `.env` oder der Host-Shell geht vor), `LLM_PROXY_KEY` nur bei installiertem `llm-proxy`. Die Offline-Sandbox bekommt keines.
+
+Ein neuer Wert erreicht eine laufende tmux-Session nicht, die hat ihre Umgebung vom ersten Aufruf; dafür `./devdock down` und neu starten. Bekannte Secrets (`GH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GREENPT_API_KEY`, `INFOMANIAK_API_KEY`, `LLM_PROXY_KEY`, `TS_AUTHKEY`), die noch mit Wert in `.env` stehen, nennt `./devdock` beim Start und in `secret list`. Dort funktionieren sie weiter, nur eben im Klartext. `./devdock secret import` übernimmt sie und lässt in `.env` an ihrer Stelle einen Kommentar. Speichern lässt sich aber jeder Name.
+
 ### Neovim-Config
 
 ```bash
@@ -251,7 +278,7 @@ Wirksam wird ein neuer Wert mit `./devdock build`; Docker baut dabei erst ab dem
 
 ### LLM-Proxy
 
-Ist auf dem Host `llm-proxy` installiert, kümmert sich `./devdock` beim Betreten des Containers (`./devdock`, `shell`, `exec`) darum: Läuft der Proxy nicht (`llm-proxy status`), startet es ihn mit `llm-proxy start`. Den Key nimmt es aus `LLM_PROXY_KEY` in der Shell des Hosts, sonst auf dem Mac aus dem Schlüsselbund (`security find-generic-password -s llm-proxy-key`). Er geht nur an die Shell, die tmux-Session oder das Kommando, das `./devdock` gerade öffnet; opencode liest ihn als `{env:LLM_PROXY_KEY}`. In `.env`, der Compose-Config und der Kommandozeile von `docker compose` taucht er nicht auf, `up` und Prozesse aus einem früheren Aufruf bekommen ihn nicht. Ohne `llm-proxy` auf dem Host ändert sich nichts, ebenso in der Offline-Sandbox, die den Proxy nicht erreicht. Fehlt nur der Key, startet der Container mit einem Hinweis ohne ihn.
+Ist auf dem Host `llm-proxy` installiert, kümmert sich `./devdock` beim Betreten des Containers (`./devdock`, `shell`, `exec`) darum: Läuft der Proxy nicht (`llm-proxy status`), startet es ihn mit `llm-proxy start`. Den Key nimmt es aus `LLM_PROXY_KEY` in der Shell des Hosts, sonst aus dem [Secret-Store](#secrets) (`./devdock secret set LLM_PROXY_KEY`), sonst auf dem Mac aus dem alten Schlüsselbund-Eintrag (`security find-generic-password -s llm-proxy-key`). Er geht nur an die Shell, die tmux-Session oder das Kommando, das `./devdock` gerade öffnet; opencode liest ihn als `{env:LLM_PROXY_KEY}`. In `.env`, der Compose-Config und der Kommandozeile von `docker compose` taucht er nicht auf, `up` und Prozesse aus einem früheren Aufruf bekommen ihn nicht. Ohne `llm-proxy` auf dem Host ändert sich nichts, ebenso in der Offline-Sandbox, die den Proxy nicht erreicht. Fehlt nur der Key, startet der Container mit einem Hinweis ohne ihn.
 
 Erreichbar ist der Proxy im Container wie jeder Dienst des Hosts: im Host-Netz unter `localhost`, in einem Tailscale-Workspace unter `host.docker.internal`.
 

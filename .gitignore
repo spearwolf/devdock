@@ -1,5 +1,6 @@
 # Lokale Einstellungen, gehören nicht ins Repo
 .env
+secrets/
 gitconfig
 gitconfig.migrated
 .devdock/
