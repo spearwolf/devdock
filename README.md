@@ -85,6 +85,7 @@ Docker verweigert einen subpath-Mount, dessen Verzeichnis fehlt. `./devdock` leg
 | `compose.git-ignore.yml` | zusätzlich `~/.config/git/ignore` vorhanden | globale ignore-Liste, read-only |
 | `compose.tailscale.yml` | `<workspace>/.devdock/tailscale` vorhanden, nicht in der Offline-Sandbox | eigenes Netz mit Tailscale-Sidecar statt Host-Netz (siehe [Tailscale](#tailscale)) |
 | `compose.tailscale-state.yml` | dort zusätzlich die Zeile `persistent` | dauerhafte Tailnet-Identität im Volume statt ephemeral |
+| `.devdock/<projekt>.mask.yml` (generiert) | `.env` oder `secrets/` liegen im Workspace | verdeckt beide im Container (siehe [Secrets](#im-container-verdeckt)) |
 
 Bei einem Start ohne Wayland, etwa per SSH auf einem Server, fällt das GUI-Overlay einfach weg.
 
@@ -259,11 +260,21 @@ Das Backend wählt `./devdock` beim Speichern, die Endung der Datei merkt es sic
 | `keychain` | `NAME.keychain` (leer) | macOS. Der Wert liegt im Schlüsselbund, Dienst `devdock-NAME`. |
 | `file` | `NAME.secret` | Rückfall ohne beides, Klartext mit `0600`. `./devdock` sagt beim Speichern dazu, dass er unverschlüsselt ist. |
 
-`DEVDOCK_SECRET_BACKEND` erzwingt eines davon. Scheitert `systemd-creds`, etwa weil `systemd-creds.socket` fehlt, bricht `secret set` ab, statt still auf Klartext auszuweichen. Die Verschlüsselung schützt gegen Backups, kopierte Home-Verzeichnisse und ein versehentliches `git add`, nicht gegen Prozesse desselben Users: Die dürfen genauso entschlüsseln.
+`DEVDOCK_SECRET_BACKEND` erzwingt eines davon. Scheitert `systemd-creds`, etwa weil `systemd-creds.socket` fehlt, bricht `secret set` ab, statt still auf Klartext auszuweichen.
 
 Ein gespeichertes Secret geht wie der Key des [LLM-Proxys](#llm-proxy) nur an die Shell, die tmux-Session oder das Kommando, das `./devdock` gerade öffnet (`compose exec -e NAME`). In der Container-Config, in `docker inspect` und in Prozessen wie `ok-autostart`, die der Entrypoint startet, taucht es nicht auf. Was nicht gespeichert ist oder leer, setzt `./devdock` gar nicht. Steht dieselbe Variable in der Shell des Hosts, gewinnt die. Ausnahmen: `TS_AUTHKEY` geht per Interpolation an den Tailscale-Sidecar (eine Angabe in `.env` oder der Host-Shell geht vor), `LLM_PROXY_KEY` nur bei installiertem `llm-proxy`. Die Offline-Sandbox bekommt keines.
 
 Ein neuer Wert erreicht eine laufende tmux-Session nicht, die hat ihre Umgebung vom ersten Aufruf; dafür `./devdock down` und neu starten. Bekannte Secrets (`GH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GREENPT_API_KEY`, `INFOMANIAK_API_KEY`, `LLM_PROXY_KEY`, `TS_AUTHKEY`), die noch mit Wert in `.env` stehen, nennt `./devdock` beim Start und in `secret list`. Dort funktionieren sie weiter, nur eben im Klartext. `./devdock secret import` übernimmt sie und lässt in `.env` an ihrer Stelle einen Kommentar. Speichern lässt sich aber jeder Name.
+
+#### Im Container verdeckt
+
+Weder `.env` noch `secrets/` werden in den Container eingebunden. Liegen sie aber im Workspace, etwa beim Arbeiten am devdock-Repo selbst (`cd ~/code/devdock && ./devdock`), mit `-w` auf ein Verzeichnis darüber oder mit `DEVDOCK_CONFIG` bzw. `DEVDOCK_ENV` im Workspace, sähe der Container sie über dessen Bind-Mount. `./devdock` erzeugt dann das Overlay `.devdock/<projekt>.mask.yml`: eine leere, read-only Datei (`.devdock/empty`) über der `.env` und ein leeres, read-only `tmpfs` über `secrets/`. Beim Start sagt es, was verdeckt ist. `secrets/` legt es dafür vorab mit `0700` an, sonst erzeugte Docker den Mountpoint als root. Eine `.env`, die erst bei laufendem Container entsteht, ist bis zum nächsten `./devdock down` sichtbar.
+
+#### Was der Store schützt und was nicht
+
+Der Store hält Secrets aus `.env`, aus der Container-Config (`docker inspect`), aus Backups und kopierten Home-Verzeichnissen und aus einem versehentlichen `git add` heraus. Die Maske verhindert, dass `cat`, `grep` oder ein neugieriger Agent im Container sie im Workspace finden.
+
+Eine Sicherheitsgrenze gegen Code im Container ist er nicht. Die Secrets stehen in der Umgebung jeder Shell, die `./devdock` öffnet, und damit jedes Prozesses darin. Vor allem hängt ohne Offline-Sandbox der Docker-Socket des Hosts im Container, und wer ihn hat, hat effektiv root auf dem Host: `docker run -v /:/host …` umgeht jede Maske, liest die `.env` und kann über den Host sogar `systemd-creds` entschlüsseln lassen. Auf dem Host gilt dasselbe für jeden Prozess des eigenen Users. Fremden Code ohne Netz und ohne Secrets führt nur die [Offline-Sandbox](#offline-sandbox) aus.
 
 ### Neovim-Config
 

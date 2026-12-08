@@ -160,7 +160,10 @@ SECRETS (tokens and API keys, instead of plain text in .env)
   to shell, tmux and exec only, never into the container config; one that
   isn't stored isn't set at all. A host variable of the same name wins.
   TS_AUTHKEY goes to the Tailscale sidecar instead, LLM_PROXY_KEY only
-  with llm-proxy. Nothing reaches the offline sandbox.
+  with llm-proxy. Nothing reaches the offline sandbox. If .env or secrets/
+  lie inside the workspace (devdock in devdock), the container sees empty
+  read-only stand-ins. No boundary against code in the container: the
+  Docker socket reaches every host path.
 
   secret set NAME
                 Store NAME; asks without echo, or reads the first line of
@@ -1040,6 +1043,61 @@ if ((!sandbox)) && [[ -f $ts_marker ]]; then
   fi
 fi
 
+# --- .env und Secrets maskieren -----------------------------------------------
+#
+# Liegen .env oder secrets/ im Workspace, etwa beim Arbeiten am devdock-Repo
+# selbst, sähe der Container sie über dessen Bind-Mount. Ein generiertes
+# Overlay legt dann eine leere Datei über die .env und ein leeres, read-only
+# tmpfs über secrets/. Die leere Datei statt /dev/null, weil Docker Desktop
+# nur freigegebene Pfade des Macs einbindet; .devdock/ ist das ohnehin. Das hilft gegen versehentliche Zugriffe (cat, grep, Agents),
+# nicht gegen Code mit Docker-Socket: Der kommt per docker run an jeden Pfad
+# des Hosts (README: Secrets).
+
+inside_workspace() {
+  [[ $1 == "$workspace" || $1 == "$workspace"/* ]]
+}
+
+mask_targets=()
+env_real=$(readlink -f "$DEVDOCK_ENV_FILE" 2>/dev/null || true)
+if [[ -n $env_real && -f $env_real ]] && inside_workspace "$env_real"; then
+  mask_targets+=("$env_real")
+fi
+if inside_workspace "$secrets_dir"; then
+  # Gleich anlegen: Fehlte es, legte Docker den Mountpoint als root an, und ein
+  # später angelegtes secrets/ bliebe bis zum nächsten Start sichtbar
+  (umask 077 && mkdir -p "$secrets_dir")
+  mask_targets+=("$(readlink -f "$secrets_dir")")
+fi
+mask_note=
+if ((${#mask_targets[@]})); then
+  mask_file=$config_dir/.devdock/$project.mask.yml
+  mkdir -p "${mask_file%/*}"
+  [[ -f $config_dir/.devdock/empty && ! -s $config_dir/.devdock/empty ]] \
+    || : >"$config_dir/.devdock/empty"
+  {
+    echo "# Von devdock erzeugt, bei jedem Aufruf neu: .env und secrets/ im Workspace"
+    echo "services:"
+    echo "  dev:"
+    echo "    volumes:"
+    for target in "${mask_targets[@]}"; do
+      if [[ -d $target ]]; then
+        echo "      - type: tmpfs"
+        echo "        target: \"$target\""
+        echo "        read_only: true"
+        echo "        tmpfs:"
+        echo "          size: 4096"
+      else
+        echo "      - type: bind"
+        echo "        source: \"$config_dir/.devdock/empty\""
+        echo "        target: \"$target\""
+        echo "        read_only: true"
+      fi
+    done
+  } >"$mask_file"
+  files+=(-f "$mask_file")
+  mask_note="im Container verdeckt: ${mask_targets[*]}"
+fi
+
 # Die .env dient auch der Interpolation in den Compose-Files (Build-Argumente
 # wie DEVDOCK_NEOVIM_CONFIG). Ohne --env-file läse Compose stattdessen die .env
 # im Repo, auch wenn DEVDOCK_CONFIG oder DEVDOCK_ENV woandershin zeigen.
@@ -1155,6 +1213,7 @@ compose_up() {
     note "der Container läuft noch auf dem alten Image und bleibt dabei; das neue übernimmt er nach devdock down"
   fi
   if [[ -z $running ]]; then
+    [[ -z $mask_note ]] || note "$mask_note"
     stale=$(plaintext_secrets)
     [[ -z $stale ]] || note "im Klartext in $DEVDOCK_ENV_FILE:" $stale "(in den Secret-Store: devdock secret import)"
   fi

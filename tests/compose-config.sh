@@ -210,6 +210,35 @@ else
   echo "skip  SSH-Agent (kein python3 für einen Test-Socket)"
 fi
 
+# .env und secrets/ im Workspace (etwa devdock in devdock) sind im Container
+# verdeckt: eine leere Datei über der .env, ein leeres read-only tmpfs über secrets/
+masked() {
+  echo "([.services.dev.volumes[] | select(.target == \"$1/.env\" and .read_only == true
+    and (.source | endswith(\".devdock/empty\")))] | length == 1)
+    and ([.services.dev.volumes[] | select(.target == \"$1/secrets\" and .type == \"tmpfs\"
+    and .read_only == true)] | length == 1)"
+}
+selfws=$tmp/selfws
+mkdir -p "$selfws"
+printf 'GH_TOKEN=ghp_test\n' > "$selfws/.env"
+DEVDOCK_CONFIG=$selfws check "Maske: Workspace ist das Config-Verzeichnis" "$selfws" "$(masked "$selfws")"
+DEVDOCK_CONFIG=$selfws sandbox "Maske: Sandbox ebenso" "$selfws" "$(masked "$selfws")"
+[[ -f $selfws/.devdock/empty && ! -s $selfws/.devdock/empty ]] && pass "Maske: Quelle leer" || fail "Maske: Quelle leer"
+[[ -d $selfws/secrets && $(stat -c %a "$selfws/secrets") == 700 ]] \
+  && pass "Maske: secrets/ vorab mit 0700 angelegt" || fail "Maske: secrets/ vorab mit 0700 angelegt"
+parentws=$tmp/parentws
+mkdir -p "$parentws/devdock"
+printf 'X=1\n' > "$parentws/devdock/.env"
+DEVDOCK_CONFIG=$parentws/devdock check "Maske: Config-Verzeichnis unterhalb des Workspace" "$parentws" \
+  "$(masked "$parentws/devdock")"
+mkdir -p "$selfws/sub"
+printf 'X=1\n' > "$selfws/sub/work.env"
+DEVDOCK_ENV=$selfws/sub/work.env check "Maske: DEVDOCK_ENV im Workspace" "$selfws" \
+  "[.services.dev.volumes[] | select(.target == \"$selfws/sub/work.env\" and .read_only == true)] | length == 1"
+check "Maske: keine, wenn nichts im Workspace liegt" "$plain" \
+  '[.services.dev.volumes[] | select(.type == "tmpfs" or ((.source // "") | endswith(".devdock/empty")))] | length == 0'
+[[ ! -e $plain/secrets ]] && pass "Maske: kein secrets/ in fremden Workspaces" || fail "Maske: kein secrets/ in fremden Workspaces"
+
 # Hostnamen dürfen höchstens 63 Zeichen haben, sonst startet der Sidecar nicht
 long=$tmp/$(printf 'a%.0s' {1..70})
 marker "$long" ''
