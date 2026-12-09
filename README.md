@@ -324,6 +324,7 @@ Tokens und API-Keys liegen einzeln unter `secrets/` neben der `.env` (also im Re
 pass show openrouter | ./devdock secret set OPENROUTER_API_KEY   # oder erste Zeile von stdin
 ./devdock secret set --copy-from-env GH_TOKEN  # oder der jetzige Wert der gleichnamigen Variable der Shell
 ./devdock secret set --from-env OPENAI_API_KEY # nur ein Verweis: Wert bei jedem Aufruf aus der Shell
+./devdock secret set --ssh-key ~/.ssh/id_work # SSH-Key des Hosts, siehe unten
 ./devdock secret list                          # Namen und Backend, nie Werte
 ./devdock secret import                        # bekannte Secrets aus .env übernehmen
 ./devdock secret rm OPENAI_API_KEY
@@ -343,6 +344,8 @@ Das Backend wählt `./devdock` beim Speichern, die Endung der Datei merkt es sic
 Ein gespeichertes Secret geht wie der Key des [LLM-Proxys](#llm-proxy) nur an die Shell, die tmux-Session oder das Kommando, das `./devdock` gerade öffnet (`compose exec -e NAME`). In der Container-Config, in `docker inspect` und in Prozessen wie `ok-autostart`, die der Entrypoint startet, taucht es nicht auf. Was nicht gespeichert ist oder leer, setzt `./devdock` gar nicht. Steht dieselbe Variable in der Shell des Hosts, gewinnt die. Ausnahmen: `TS_AUTHKEY` geht per Interpolation an den Tailscale-Sidecar (eine Angabe in `.env` oder der Host-Shell geht vor), `LLM_PROXY_KEY` nur bei installiertem `llm-proxy`. Die Offline-Sandbox bekommt keines.
 
 Ein neuer Wert erreicht eine laufende tmux-Session nicht, die hat ihre Umgebung vom ersten Aufruf; dafür `./devdock down` und neu starten. Bekannte Secrets (`GH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GREENPT_API_KEY`, `INFOMANIAK_API_KEY`, `LLM_PROXY_KEY`, `TS_AUTHKEY`), die noch mit Wert in `.env` stehen, nennt `./devdock` beim Start und in `secret list`. Dort funktionieren sie weiter, nur eben im Klartext. `./devdock secret import` übernimmt sie und lässt in `.env` an ihrer Stelle einen Kommentar. Speichern lässt sich aber jeder Name.
+
+`secret set --ssh-key PATH` merkt sich einen SSH-Key des Hosts: In `secrets/NAME.sshkey` steht nur sein Pfad, der Key selbst wird nicht kopiert, und NAME ist sein Dateiname (`secret rm id_work`). Bei jedem Aufruf lädt `./devdock` ihn in den SSH-Agent, falls er dort fehlt; die Passphrase fragt `ssh-add` im Terminal des Hosts, danach bleibt er bis zum Ende der Sitzung des Agents geladen. In den Container gelangt er nur als Teil des Agents, nie als Variable.
 
 #### Im Container verdeckt
 

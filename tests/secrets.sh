@@ -43,6 +43,10 @@ chmod +x "$tmp/bin/docker"
 export PATH=$tmp/bin:$PATH DOCKER_STUB_LOG=$tmp/exec.log
 # Nichts aus der echten Umgebung soll den Store überdecken
 unset GH_TOKEN OPENROUTER_API_KEY CLAUDE_CODE_OAUTH_TOKEN TS_AUTHKEY LLM_PROXY_KEY 2>/dev/null || true
+# Nie den Agent des Users füllen oder in seinem Runtime-Verzeichnis einen starten
+unset SSH_AUTH_SOCK
+mkdir -p "$tmp/run" && chmod 700 "$tmp/run"
+export XDG_RUNTIME_DIR=$tmp/run
 
 run() { "$devdock" -w "$tmp/ws" "$@"; }
 exec_env() { : >"$DOCKER_STUB_LOG"; run "$@" exec true >/dev/null 2>&1 || true; cat "$DOCKER_STUB_LOG"; }
@@ -123,6 +127,23 @@ expect "import: Werte aus .env entfernt" '[[ $env_now != *ghp_from_env* && $env_
 expect "import: Kommentar an ihrer Stelle" '[[ $env_now == *"# GH_TOKEN: im Secret-Store"* ]]'
 expect "import: Rest bleibt" '[[ $env_now == *"# Kommentar bleibt"* && $env_now == *NODE_OPTIONS=--max* && $env_now == *"ANTHROPIC_API_KEY="* ]]'
 expect "import: leerer Eintrag nicht im Store" '[[ ! -e $secrets/ANTHROPIC_API_KEY.secret ]]'
+
+# --- SSH-Keys ----------------------------------------------------------------
+export DEVDOCK_SECRET_BACKEND=file
+ssh-keygen -q -t ed25519 -N '' -C test -f "$tmp/id_test"
+run secret set --ssh-key "$tmp/id_test" >/dev/null 2>&1 || true
+expect "ssh-key: Marker angelegt" '[[ -f $secrets/id_test.sshkey ]]'
+expect "ssh-key: Pfad steht drin" '[[ $(<"$secrets/id_test.sshkey") == "$tmp/id_test" ]]'
+expect "ssh-key: fehlende Datei scheitert" '! run secret set --ssh-key "$tmp/nope" >/dev/null 2>&1'
+echo kein-key >"$tmp/junk"
+expect "ssh-key: kein Key scheitert" '! run secret set --ssh-key "$tmp/junk" >/dev/null 2>&1'
+list=$(run secret list 2>&1)
+expect "ssh-key: list zeigt Pfad" '[[ $list == *"id_test"*"ssh-key ($tmp/id_test)"* ]]'
+log=$(exec_env)
+expect "ssh-key: kein exec -e" '[[ $log != *"ENV id_test"* ]]'
+expect "ssh-key: rm mit Pfadtrick scheitert" '! run secret rm ../secrets/id_test >/dev/null 2>&1'
+run secret rm id_test >/dev/null 2>&1 || true
+expect "ssh-key: rm entfernt Marker" '[[ ! -e $secrets/id_test.sshkey ]]'
 
 # --- systemd-creds -------------------------------------------------------------
 if command -v systemd-creds >/dev/null \

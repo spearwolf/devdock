@@ -193,6 +193,11 @@ SECRETS (tokens and API keys, instead of plain text in .env)
                   devdock secret set --from-env OPENAI_API_KEY
                   claude setup-token, then devdock secret set
                   CLAUDE_CODE_OAUTH_TOKEN
+  secret set --ssh-key PATH
+                Remember a host SSH key by its path (no copy), named after
+                the file. On every call devdock loads it into the SSH agent
+                if it is missing there; the passphrase is asked on the host.
+                  devdock secret set --ssh-key ~/.ssh/id_ed25519
   secret list   Names and backends, never values (the default). Warns about
                 known secrets still in plain text in .env.
   secret import Move the known secrets from .env into the store; .env keeps
@@ -390,6 +395,9 @@ fi
 # - NAME.secret    Klartext mit 0600, nur als ausdrücklicher Rückfall
 # - NAME.env       leere Markerdatei: kein Wert, sondern ein Verweis auf die
 #                  gleichnamige Variable der Host-Shell (secret set --from-env)
+# - NAME.sshkey    kein Secret für den Container, sondern der Pfad eines Keys
+#                  des Hosts, den devdock in den SSH-Agent lädt (--ssh-key);
+#                  NAME ist der Dateiname des Keys
 # Ein gespeichertes Secret geht wie LLM_PROXY_KEY nur an das, was devdock per
 # exec öffnet (Shell, tmux, exec), nie in die Container-Config. Was nicht
 # gespeichert oder leer ist, wird gar nicht erst gesetzt. TS_AUTHKEY ist die
@@ -515,6 +523,34 @@ secret_write() {
   echo "$name gespeichert ($backend)"
 }
 
+# --- SSH-Keys (secret set --ssh-key) ---
+
+ssh_key_check_name() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "'$1' ist kein Name eines SSH-Keys"
+}
+
+ssh_key_names() {
+  local file
+  for file in "$secrets_dir"/*.sshkey; do
+    [[ -f $file ]] || continue
+    file=${file##*/}
+    echo "${file%.sshkey}"
+  done | sort
+}
+
+ssh_key_path() {
+  local path
+  IFS= read -r path <"$secrets_dir/$1.sshkey" || [[ -n $path ]]
+  printf %s "$path"
+}
+
+# Fingerprint eines Keys, aus PATH.pub, wenn vorhanden (dann ohne Passphrase)
+ssh_key_fingerprint() {
+  local key=$1
+  [[ -f $key.pub ]] && key=$key.pub
+  ssh-keygen -lf "$key" 2>/dev/null | awk '{print $2}'
+}
+
 # Wert von NAME aus der .env, ohne Quotes; leer, wenn er fehlt
 env_file_value() {
   local name=$1 line value=
@@ -550,6 +586,17 @@ secret_cmd() {
       local from=
       case ${1:-} in
         --from-env | --copy-from-env) from=$1; shift ;;
+        --ssh-key)
+          [[ $# -eq 2 ]] || die "secret set --ssh-key braucht genau einen Pfad, z. B. devdock secret set --ssh-key ~/.ssh/id_ed25519"
+          local key
+          key=$(realpath -e -- "$2" 2>/dev/null) && [[ -f $key ]] || die "$2 gibt es nicht"
+          [[ -n $(ssh_key_fingerprint "$key") ]] || die "$2 ist kein SSH-Key (ssh-keygen -lf erkennt ihn nicht)"
+          name=${key##*/}
+          ssh_key_check_name "$name"
+          (umask 077 && mkdir -p "$secrets_dir" && printf '%s\n' "$key" >"$secrets_dir/$name.sshkey")
+          echo "$name gespeichert (ssh-key, $key)"
+          return 0
+          ;;
       esac
       [[ $# -eq 1 ]] || die "secret set braucht genau einen Namen, z. B. devdock secret set GH_TOKEN"
       name=$1
@@ -580,6 +627,12 @@ secret_cmd() {
     rm)
       (($#)) || die "secret rm braucht einen Namen"
       for name; do
+        if [[ $name != */* && -f $secrets_dir/$name.sshkey ]]; then
+          ssh_key_check_name "$name"
+          rm -f "$secrets_dir/$name.sshkey"
+          echo "$name gelöscht"
+          continue
+        fi
         secret_check_name "$name"
         [[ -n $(secret_backend_of "$name") ]] || { note "$name ist nicht gespeichert"; continue; }
         secret_forget "$name"
@@ -588,13 +641,14 @@ secret_cmd() {
       ;;
     list)
       names=$(secret_names)
-      if [[ -z $names ]]; then
-        echo "keine Secrets in $secrets_dir"
-      else
-        for name in $names; do
-          printf '%-26s %s\n' "$name" "$(secret_backend_of "$name")"
-        done
-      fi
+      for name in $names; do
+        printf '%-26s %s\n' "$name" "$(secret_backend_of "$name")"
+      done
+      for name in $(ssh_key_names); do
+        printf '%-26s ssh-key (%s)\n' "$name" "$(ssh_key_path "$name")"
+        names+=" $name"
+      done
+      [[ -n $names ]] || echo "keine Secrets in $secrets_dir"
       names=$(plaintext_secrets)
       [[ -z $names ]] || note "im Klartext in $DEVDOCK_ENV_FILE:" $names "(übernehmen: devdock secret import)"
       ;;
