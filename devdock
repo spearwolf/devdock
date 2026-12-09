@@ -260,7 +260,10 @@ ENVIRONMENT
   and GPU, tmux config, global git config and ignore list. The container's
   own ~/.ssh (known_hosts) lives in the home volume, shared by all
   workspaces, as does its own git config (`git config --global`), which
-  overrides the read-only copy of the host's.
+  overrides the read-only copy of the host's. If the workspace is a linked
+  git worktree, the main clone's .git is mounted at its host path too:
+  objects and refs writable; hooks/, config and the other worktrees'
+  entries read-only, so `git worktree prune` inside cannot drop them.
 
 MACOS
   Runs on Docker Desktop. Needs Bash 4+ (brew install bash) and Docker
@@ -1312,6 +1315,59 @@ if ((${#mask_targets[@]})); then
   mask_note="im Container verdeckt: ${mask_targets[*]}"
 fi
 
+# --- Git-Verzeichnis eines verlinkten Worktrees -------------------------------
+#
+# Ist der Workspace ein verlinkter Worktree (oder ein Clone mit
+# --separate-git-dir), liegt sein Git-Verzeichnis außerhalb: Die Datei .git
+# zeigt mit absolutem Pfad in das .git des Haupt-Clones. Ein generiertes Overlay
+# bindet es unter demselben Pfad ein, beschreibbar für Objects und Refs. Read-only
+# bleibt, was Git auf dem Host ausführt oder was anderen Worktrees gehört: hooks/,
+# config und worktrees/ mit Ausnahme des eigenen Eintrags. Sonst hielte etwa
+# git worktree prune im Container jeden anderen Worktree für verwaist, weil
+# dessen Pfad dort fehlt, und löschte seinen Eintrag.
+
+git_bind() {
+  echo "      - type: bind"
+  echo "        source: \"$1\""
+  echo "        target: \"$1\""
+  echo "        read_only: ${2:-true}"
+}
+
+git_note=
+if command -v git >/dev/null \
+  && git_top=$(git -C "$workspace" rev-parse --show-toplevel 2>/dev/null) \
+  && [[ $(readlink -f "$git_top") == "$workspace" ]]; then
+  git_dir=$(readlink -f "$(git -C "$workspace" rev-parse --absolute-git-dir)")
+  git_common=$(readlink -f "$(git -C "$workspace" rev-parse --path-format=absolute --git-common-dir)")
+  if ! inside_workspace "$git_common"; then
+    # Fehlte hooks/, könnte der Container es im beschreibbaren .git anlegen
+    mkdir -p "$git_common/hooks"
+    git_file=$config_dir/.devdock/$project.git.yml
+    mkdir -p "${git_file%/*}"
+    {
+      echo "# Von devdock erzeugt, bei jedem Aufruf neu: Git-Verzeichnis des Worktrees"
+      echo "services:"
+      echo "  dev:"
+      echo "    volumes:"
+      git_bind "$git_common" false
+      git_bind "$git_common/hooks"
+      git_bind "$git_common/config"
+      if [[ -d $git_common/worktrees ]]; then
+        git_bind "$git_common/worktrees"
+        [[ $git_dir == "$git_common"/worktrees/* ]] && git_bind "$git_dir" false
+      fi
+      # Mit extensions.worktreeConfig liest Git auch config.worktree des Worktrees
+      if [[ $git_dir != "$git_common" ]] \
+        && [[ $(git config --file "$git_common/config" --type bool extensions.worktreeConfig 2>/dev/null) == true ]]; then
+        [[ -e $git_dir/config.worktree ]] || : >"$git_dir/config.worktree"
+        git_bind "$git_dir/config.worktree"
+      fi
+    } >"$git_file"
+    files+=(-f "$git_file")
+    git_note="Git-Verzeichnis außerhalb des Workspace eingebunden: $git_common"
+  fi
+fi
+
 # Die .env dient auch der Interpolation in den Compose-Files (Build-Argumente
 # wie DEVDOCK_NEOVIM_CONFIG). Ohne --env-file läse Compose stattdessen die .env
 # im Repo, auch wenn DEVDOCK_CONFIG oder DEVDOCK_ENV woandershin zeigen.
@@ -1430,6 +1486,7 @@ compose_up() {
   fi
   if [[ -z $running ]]; then
     [[ -z $mask_note ]] || note "$mask_note"
+    [[ -z $git_note ]] || note "$git_note"
     stale=$(plaintext_secrets)
     [[ -z $stale ]] || note "im Klartext in $DEVDOCK_ENV_FILE:" $stale "(in den Secret-Store: devdock secret import)"
   fi

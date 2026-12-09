@@ -271,6 +271,29 @@ check "Maske: keine, wenn nichts im Workspace liegt" "$plain" \
   '[.services.dev.volumes[] | select(.type == "tmpfs" or ((.source // "") | endswith(".devdock/empty")))] | length == 0'
 [[ ! -e $plain/secrets ]] && pass "Maske: kein secrets/ in fremden Workspaces" || fail "Maske: kein secrets/ in fremden Workspaces"
 
+# Verlinkter Worktree: das .git des Haupt-Clones unter demselben Pfad, Hooks,
+# Config und fremde Worktree-Einträge read-only, der eigene beschreibbar
+repo=$tmp/repo
+git init -q "$repo/main"
+git -C "$repo/main" -c user.name=t -c user.email=t@t commit -q --allow-empty -m x
+git -C "$repo/main" worktree add -q "$repo/wt"
+gd=$repo/main/.git
+vol() { echo "[.services.dev.volumes[] | select(.target == \"$1\") | .read_only // false] == [$2]"; }
+check "Worktree: .git des Clones beschreibbar" "$repo/wt" "$(vol "$gd" false)"
+check "Worktree: hooks/ read-only" "$repo/wt" "$(vol "$gd/hooks" true)"
+check "Worktree: config read-only" "$repo/wt" "$(vol "$gd/config" true)"
+check "Worktree: worktrees/ read-only" "$repo/wt" "$(vol "$gd/worktrees" true)"
+check "Worktree: eigener Eintrag beschreibbar" "$repo/wt" "$(vol "$gd/worktrees/wt" false)"
+sandbox "Worktree: Sandbox ebenso" "$repo/wt" "$(vol "$gd/worktrees/wt" false)"
+check "Worktree: ohne worktreeConfig kein config.worktree" "$repo/wt" \
+  '[.services.dev.volumes[] | select(.target | endswith("config.worktree"))] | length == 0'
+git -C "$repo/main" config extensions.worktreeConfig true
+check "Worktree: config.worktree read-only" "$repo/wt" "$(vol "$gd/worktrees/wt/config.worktree" true)"
+git -C "$repo/main" config --unset extensions.worktreeConfig
+check "Haupt-Clone: kein zusätzlicher Git-Mount" "$repo/main" "[.services.dev.volumes[] | select(.target | startswith(\"$gd\"))] | length == 0"
+mkdir -p "$repo/wt/sub"
+check "Unterverzeichnis eines Worktrees: kein Git-Mount" "$repo/wt/sub" "[.services.dev.volumes[] | select(.target | startswith(\"$gd\"))] | length == 0"
+
 # Hostnamen dürfen höchstens 63 Zeichen haben, sonst startet der Sidecar nicht
 long=$tmp/$(printf 'a%.0s' {1..70})
 marker "$long" ''

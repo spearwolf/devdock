@@ -159,6 +159,7 @@ Ein eigenes Volume bleibt nach `shared` stehen und kommt beim nächsten `own` un
 | `compose.tailscale.yml` | `<workspace>/.devdock/tailscale` vorhanden, nicht in der Offline-Sandbox | eigenes Netz mit Tailscale-Sidecar statt Host-Netz (siehe [Tailscale](#tailscale)) |
 | `compose.tailscale-state.yml` | dort zusätzlich die Zeile `persistent` | dauerhafte Tailnet-Identität im Volume statt ephemeral |
 | `.devdock/<projekt>.mask.yml` (generiert) | `.env` oder `secrets/` liegen im Workspace | verdeckt beide im Container (siehe [Secrets](#im-container-verdeckt)) |
+| `.devdock/<projekt>.git.yml` (generiert) | Workspace ist ein verlinkter Worktree (oder ein Clone mit `--separate-git-dir`) | das `.git` des Haupt-Clones, teils read-only (siehe [Worktree als Workspace](#worktree-als-workspace)) |
 
 Bei einem Start ohne Wayland, etwa per SSH auf einem Server, fällt das GUI-Overlay einfach weg.
 
@@ -198,6 +199,17 @@ Der Container sieht die Git-Config in zwei Ebenen. Kein Verzeichnis des Hosts is
 2. **Container-Ebene, beschreibbar:** `~/.config/git/config` im Volume `devdock-home` ist die globale Ebene (`GIT_CONFIG_GLOBAL`) und gilt für alle Workspaces. `git config --global` und `gh auth setup-git` schreiben hinein. Was dort steht, schlägt die Host-Ebene. `git config --list --show-origin` zeigt, woher ein Wert kommt.
 
 Früher konnte eine `./gitconfig` im Config-Verzeichnis read/write eingebunden werden, und zwar samt dem ganzen Verzeichnis. Liegt noch eine dort, übernimmt `./devdock` sie beim nächsten Start einmalig nach `~/.config/git/config` im Volume (sofern dort noch keine liegt) und benennt sie in `gitconfig.migrated` um.
+
+### Worktree als Workspace
+
+In einem verlinkten Worktree ist `.git` eine Datei, die mit absolutem Pfad in das `.git` des Haupt-Clones zeigt (`gitdir: <clone>/.git/worktrees/<name>`). Weil der Haupt-Clone außerhalb des Workspace liegt, sähe der Container kein Git-Repo. Ist der Workspace das Toplevel eines solchen Worktrees, bindet `./devdock` das gemeinsame Git-Verzeichnis per generiertem Overlay unter demselben Pfad ein:
+
+- **beschreibbar:** Objects, Refs, Logs und der eigene Eintrag `worktrees/<name>` (HEAD, Index). Commits, Branches und `git fetch` funktionieren.
+- **read-only:** `hooks/` und `config`, die Git auf dem Host ausführt bzw. liest, sowie `worktrees/` außer dem eigenen Eintrag. Mit `extensions.worktreeConfig` kommt die eigene `config.worktree` dazu.
+
+Der Schutz von `worktrees/` ist kein Selbstzweck. Im Container fehlen die Pfade der anderen Worktrees, und `git worktree prune` hielte sie deshalb für verwaist und löschte ihre Einträge; auf dem Host wären sie danach kaputt. Read-only scheitert `prune` an genau diesen Einträgen. Dieselbe Grenze hat ihren Preis: `git worktree add` geht im Container nicht, und `git gc` meldet einen Fehler beim Reflog der fremden Worktrees, räumt aber sonst auf. `tests/worktree.sh` prüft das in der Offline-Sandbox.
+
+Die Grenze schützt den Haupt-Clone, nicht den Worktree selbst. Dessen `.git`-Datei liegt im Workspace und ist beschreibbar wie jedes andere `.git` darin; ein Git-Aufruf auf dem Host in diesem Worktree vertraut also dem, was der Container dort hinterlassen hat. Und wie überall gilt: Mit dem Docker-Socket kommt Code im Container ohnehin an jeden Pfad des Hosts.
 
 `delta` ist installiert, damit `core.pager` und `interactive.diffFilter` funktionieren. `gh` liegt zusätzlich unter `/usr/bin/gh`, weil der Credential-Helper diesen festen Pfad aufruft. Die Anmeldung läuft entweder über `GH_TOKEN` im [Secret-Store](#secrets) (`./devdock secret set GH_TOKEN`) oder einmalig über `gh auth login` im Container (das Token landet dann in `~/.config/gh` im Volume `devdock-home`).
 
