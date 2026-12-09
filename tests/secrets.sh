@@ -60,6 +60,18 @@ expect "set: ungültiger Name scheitert" '! echo x | run secret set gh_token >/d
 expect "set: DEVDOCK_* ist kein Secret" '! echo x | run secret set DEVDOCK_ENV >/dev/null 2>&1'
 expect "set: PATH ist kein Secret" '! echo x | run secret set PATH >/dev/null 2>&1'
 expect "set: unbekanntes Backend scheitert" '! echo x | DEVDOCK_SECRET_BACKEND=vault run secret set FOO >/dev/null 2>&1'
+COPY_KEY=copied-1 run secret set --copy-from-env COPY_KEY </dev/null >/dev/null 2>&1
+expect "set --copy-from-env: Wert kopiert" '[[ $(<"$secrets/COPY_KEY.secret") == copied-1 ]]'
+expect "set --copy-from-env: ungesetzt scheitert" '! (unset BAR_KEY; run secret set --copy-from-env BAR_KEY </dev/null >/dev/null 2>&1)'
+expect "set --copy-from-env: ungesetzt legt nichts an" '[[ ! -e $secrets/BAR_KEY.secret ]]'
+REF_KEY=now run secret set --from-env REF_KEY </dev/null >/dev/null 2>&1
+expect "set --from-env: nur leere Markerdatei" '[[ -f $secrets/REF_KEY.env && ! -s $secrets/REF_KEY.env ]]'
+expect "set --from-env: list nennt env" 'run secret list 2>/dev/null | grep -qE "^REF_KEY +env$"'
+expect "set --from-env: Wert beim Aufruf aus der Shell" 'REF_KEY=later exec_env | grep -qx "ENV REF_KEY=later"'
+expect "set --from-env: ungesetzt geht nicht durch" '! exec_env | grep -q REF_KEY'
+echo copied-2 | run secret set REF_KEY >/dev/null 2>&1
+expect "set: ersetzt den Verweis" '[[ ! -e $secrets/REF_KEY.env && -f $secrets/REF_KEY.secret ]]'
+run secret rm COPY_KEY REF_KEY >/dev/null 2>&1
 echo sk-or-1 | run secret set OPENROUTER_API_KEY >/dev/null 2>&1
 
 list=$(run secret list 2>&1)

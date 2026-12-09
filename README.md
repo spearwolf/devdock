@@ -309,6 +309,8 @@ Tokens und API-Keys liegen einzeln unter `secrets/` neben der `.env` (also im Re
 ```bash
 ./devdock secret set GH_TOKEN                  # fragt ohne Echo nach dem Wert
 pass show openrouter | ./devdock secret set OPENROUTER_API_KEY   # oder erste Zeile von stdin
+./devdock secret set --copy-from-env GH_TOKEN  # oder der jetzige Wert der gleichnamigen Variable der Shell
+./devdock secret set --from-env OPENAI_API_KEY # nur ein Verweis: Wert bei jedem Aufruf aus der Shell
 ./devdock secret list                          # Namen und Backend, nie Werte
 ./devdock secret import                        # bekannte Secrets aus .env übernehmen
 ./devdock secret rm OPENAI_API_KEY
@@ -321,6 +323,7 @@ Das Backend wählt `./devdock` beim Speichern, die Endung der Datei merkt es sic
 | `systemd-creds` | `NAME.cred` | Linux mit `systemd-creds` (systemd 256+ für `--user`, etwa Fedora 41+, CachyOS). Verschlüsselt mit dem Host-Key in `/var/lib/systemd/credential.secret` und, falls vorhanden, dem TPM2; an User und Maschine gebunden. |
 | `keychain` | `NAME.keychain` (leer) | macOS. Der Wert liegt im Schlüsselbund, Dienst `devdock-NAME`. |
 | `file` | `NAME.secret` | Rückfall ohne beides, Klartext mit `0600`. `./devdock` sagt beim Speichern dazu, dass er unverschlüsselt ist. |
+| `env` | `NAME.env` (leer) | Nur mit `secret set --from-env`. Kein Wert, sondern ein Verweis: `./devdock` nimmt bei jedem Aufruf die gleichnamige Variable der Host-Shell. Anders als ein Name ohne `=` in `.env` landet sie so nicht in der Container-Config. |
 
 `DEVDOCK_SECRET_BACKEND` erzwingt eines davon. Scheitert `systemd-creds`, etwa weil `systemd-creds.socket` fehlt, bricht `secret set` ab, statt still auf Klartext auszuweichen.
 

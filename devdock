@@ -165,11 +165,15 @@ SECRETS (tokens and API keys, instead of plain text in .env)
   read-only stand-ins. No boundary against code in the container: the
   Docker socket reaches every host path.
 
-  secret set NAME
+  secret set [--from-env | --copy-from-env] NAME
                 Store NAME; asks without echo, or reads the first line of
-                stdin. Backend: DEVDOCK_SECRET_BACKEND=systemd-creds,
-                keychain or file (plain text, mode 0600).
+                stdin. --copy-from-env stores the current value of the host
+                variable NAME, --from-env only a reference to it: then the
+                host variable is read on every call. Backend:
+                DEVDOCK_SECRET_BACKEND=systemd-creds, keychain or file
+                (plain text, mode 0600).
                   devdock secret set GH_TOKEN
+                  devdock secret set --from-env OPENAI_API_KEY
                   claude setup-token, then devdock secret set
                   CLAUDE_CODE_OAUTH_TOKEN
   secret list   Names and backends, never values (the default). Warns about
@@ -364,6 +368,8 @@ fi
 # - NAME.keychain  macOS: leere Markerdatei, der Wert liegt im Schlüsselbund
 #                  (Dienst devdock-NAME, Account das secrets-Verzeichnis)
 # - NAME.secret    Klartext mit 0600, nur als ausdrücklicher Rückfall
+# - NAME.env       leere Markerdatei: kein Wert, sondern ein Verweis auf die
+#                  gleichnamige Variable der Host-Shell (secret set --from-env)
 # Ein gespeichertes Secret geht wie LLM_PROXY_KEY nur an das, was devdock per
 # exec öffnet (Shell, tmux, exec), nie in die Container-Config. Was nicht
 # gespeichert oder leer ist, wird gar nicht erst gesetzt. TS_AUTHKEY ist die
@@ -408,7 +414,8 @@ secret_backend() {
 secret_names() {
   local file name
   [[ -d $secrets_dir ]] || return 0
-  for file in "$secrets_dir"/*.cred "$secrets_dir"/*.keychain "$secrets_dir"/*.secret; do
+  for file in "$secrets_dir"/*.cred "$secrets_dir"/*.keychain "$secrets_dir"/*.secret \
+    "$secrets_dir"/*.env; do
     [[ -f $file ]] || continue
     name=${file##*/}
     echo "${name%.*}"
@@ -422,6 +429,8 @@ secret_backend_of() {
     echo keychain
   elif [[ -f $secrets_dir/$1.secret ]]; then
     echo file
+  elif [[ -f $secrets_dir/$1.env ]]; then
+    echo env
   fi
 }
 
@@ -436,6 +445,8 @@ secret_read() {
     file)
       IFS= read -r value <"$secrets_dir/$name.secret" || [[ -n $value ]]
       printf '%s\n' "$value" ;;
+    env)
+      printf '%s\n' "${!name-}" ;;
     *) return 1 ;;
   esac
 }
@@ -445,6 +456,7 @@ secret_forget() {
   local name=$1 keep=${2:-}
   [[ $keep == systemd-creds ]] || rm -f "$secrets_dir/$name.cred"
   [[ $keep == file ]] || rm -f "$secrets_dir/$name.secret"
+  [[ $keep == env ]] || rm -f "$secrets_dir/$name.env"
   if [[ $keep != keychain && -f $secrets_dir/$name.keychain ]]; then
     security delete-generic-password -s "devdock-$name" -a "$secrets_dir" >/dev/null 2>&1 || true
     rm -f "$secrets_dir/$name.keychain"
@@ -515,11 +527,27 @@ secret_cmd() {
   (($#)) && shift
   case $sub in
     set)
+      local from=
+      case ${1:-} in
+        --from-env | --copy-from-env) from=$1; shift ;;
+      esac
       [[ $# -eq 1 ]] || die "secret set braucht genau einen Namen, z. B. devdock secret set GH_TOKEN"
       name=$1
       secret_check_name "$name"
-      # Interaktiv ohne Echo, sonst die erste Zeile von stdin (pass show … | devdock secret set …)
-      if [[ -t 0 ]]; then
+      if [[ $from == --from-env ]]; then
+        # Nur der Verweis, der Wert kommt bei jedem Aufruf aus der Host-Shell
+        (umask 077 && mkdir -p "$secrets_dir")
+        : >"$secrets_dir/$name.env"
+        secret_forget "$name" env
+        echo "$name gespeichert (env, Wert aus der Host-Shell)"
+        [[ -n ${!name:-} ]] || note "$name ist in dieser Shell gerade nicht gesetzt"
+        return 0
+      fi
+      # Kopie aus der Host-Shell, interaktiv ohne Echo, sonst die erste Zeile
+      # von stdin (pass show … | devdock secret set …)
+      if [[ $from == --copy-from-env ]]; then
+        value=${!name-}
+      elif [[ -t 0 ]]; then
         IFS= read -rsp "$name: " value
         echo >&2
       else
