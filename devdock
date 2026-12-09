@@ -195,7 +195,7 @@ SECRETS (tokens and API keys, instead of plain text in .env)
                   CLAUDE_CODE_OAUTH_TOKEN
   secret set --ssh-key PATH
                 Remember a host SSH key by its path (no copy), named after
-                the file. On every call devdock loads it into the SSH agent
+                the file. shell, tmux, exec and up load it into the SSH agent
                 if it is missing there; the passphrase is asked on the host.
                   devdock secret set --ssh-key ~/.ssh/id_ed25519
   secret list   Names and backends, never values (the default). Warns about
@@ -590,7 +590,10 @@ secret_cmd() {
         --ssh-key)
           [[ $# -eq 2 ]] || die "secret set --ssh-key braucht genau einen Pfad, z. B. devdock secret set --ssh-key ~/.ssh/id_ed25519"
           local key
-          key=$(readlink -f -- "$2" 2>/dev/null) && [[ -f $key ]] || die "$2 gibt es nicht"
+          # Absolut, aber ohne den Key selbst aufzulösen: ein Symlink behält
+          # seinen Namen und folgt später einem neuen Ziel
+          [[ -f $2 ]] || die "$2 gibt es nicht"
+          key=$(cd -- "$(dirname -- "$2")" && pwd)/${2##*/}
           [[ -n $(ssh_key_fingerprint "$key") ]] || die "$2 ist kein SSH-Key (ssh-keygen -lf erkennt ihn nicht)"
           name=${key##*/}
           ssh_key_check_name "$name"
@@ -635,6 +638,10 @@ secret_cmd() {
           ssh_key_check_name "$name"
           rm -f "$secrets_dir/$name.sshkey"
           echo "$name gelöscht"
+          continue
+        fi
+        if [[ ! $name =~ ^[A-Z_][A-Z0-9_]*$ && $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+          note "$name ist nicht gespeichert"
           continue
         fi
         secret_check_name "$name"
@@ -947,7 +954,7 @@ ssh_agent_alive() {
 # Ohne Terminal darf ssh-add nicht nach der Passphrase fragen, sonst hinge
 # ein devdock exec aus einem Script; dann bleibt es bei einer Meldung.
 ssh_keys_load() {
-  local name key fp loaded
+  local name key fp loaded err
   loaded=$(ssh-add -l 2>/dev/null) || true
   for name in $(ssh_key_names); do
     key=$(ssh_key_path "$name")
@@ -958,12 +965,15 @@ ssh_keys_load() {
     fp=$(ssh_key_fingerprint "$key")
     [[ -n $fp && $loaded == *"$fp"* ]] && continue
     if [[ -t 0 ]]; then
+      # ssh-add sagt selbst, was schiefging (falsche Passphrase, Rechte, …)
       ssh-add "$key" >&2 && continue
-    else
-      # force + false: nie fragen, auch nicht über /dev/tty
-      SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force ssh-add "$key" </dev/null >/dev/null 2>&1 && continue
+      note "SSH-Key $name nicht geladen"
+      continue
     fi
-    note "SSH-Key $name nicht geladen (eine Passphrase braucht ein Terminal)"
+    # force + false: nie fragen, auch nicht über /dev/tty
+    err=$(SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force ssh-add "$key" </dev/null 2>&1 >/dev/null) && continue
+    err=${err%$'\n'}
+    note "SSH-Key $name nicht geladen: ${err:-Passphrase nötig, ohne Terminal keine Abfrage}"
   done
 }
 
@@ -976,10 +986,17 @@ elif [[ $host_os != Darwin && -n ${XDG_RUNTIME_DIR:-} ]]; then
   # Kein Agent in dieser Shell: devdock hält unter Linux einen eigenen am
   # Leben, damit niemand sich merken muss, wie man einen startet
   sock=$XDG_RUNTIME_DIR/devdock/ssh-agent.sock
-  if ! ssh_agent_alive "$sock"; then
-    if (umask 077 && mkdir -p "${sock%/*}" && rm -f "$sock") 2>/dev/null; then
-      ssh-agent -a "$sock" >/dev/null 2>&1 && note "eigener SSH-Agent gestartet: $sock"
-    fi
+  # Keys verfallen nach 12 Stunden, statt in einem nach dem Logout
+  # verwaisten Agent bis zum Neustart zu liegen; devdock lädt sie dann neu.
+  # Das Lock hält zwei gleichzeitige erste Aufrufe auseinander.
+  if ! ssh_agent_alive "$sock" && (umask 077 && mkdir -p "${sock%/*}") 2>/dev/null; then
+    (
+      flock 9
+      if ! ssh_agent_alive "$sock"; then
+        rm -f "$sock"
+        ssh-agent -t 12h -a "$sock" >/dev/null 2>&1 && note "eigener SSH-Agent gestartet: $sock"
+      fi
+    ) 9>"${sock%/*}/lock" 2>/dev/null || true
   fi
   if ssh_agent_alive "$sock"; then
     export SSH_AUTH_SOCK=$sock
@@ -998,7 +1015,9 @@ if [[ -n $ssh_agent ]]; then
     DEVDOCK_SSH_AUTH_SOCK=$(readlink -f "$SSH_AUTH_SOCK")
   fi
   files+=(-f "$here/compose.ssh.yml")
-  ssh_keys_load
+  # Nur, wer in den Container geht, braucht Keys; down soll nie nach einer
+  # Passphrase fragen
+  case $cmd in shell | tmux | exec | up) ssh_keys_load ;; esac
   # Ein leerer Agent fällt auf dem Host nicht auf, weil ssh dort direkt die Keys
   # aus ~/.ssh nimmt. Im Container gibt es nur den Agent, ssh fragt nach dem Passwort.
   agent_rc=0

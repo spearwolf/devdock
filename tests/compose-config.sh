@@ -6,7 +6,7 @@ set -euo pipefail
 
 devdock=$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/../devdock")
 tmp=$(mktemp -d)
-trap 'pkill -f "ssh-agent -a $tmp/" || true; rm -rf "$tmp"' EXIT
+trap 'pkill -f "ssh-agent.* -a $tmp/" || true; rm -rf "$tmp"' EXIT
 # Nie den Agent des Users nehmen oder in seinem Runtime-Verzeichnis einen starten
 unset SSH_AUTH_SOCK
 mkdir -p "$tmp/run" && chmod 700 "$tmp/run"

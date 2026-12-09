@@ -7,7 +7,7 @@ set -euo pipefail
 
 devdock=$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/../devdock")
 tmp=$(mktemp -d)
-trap 'kill "${sock_pid:-}" 2>/dev/null || true; pkill -f "ssh-agent -a $tmp/" || true; rm -rf "$tmp"' EXIT
+trap 'kill "${sock_pid:-}" 2>/dev/null || true; pkill -f "ssh-agent.* -a $tmp/" || true; rm -rf "$tmp"' EXIT
 export DEVDOCK_CONFIG=$tmp/config
 mkdir -p "$DEVDOCK_CONFIG" "$tmp/ws" "$tmp/bin"
 secrets=$DEVDOCK_CONFIG/secrets
@@ -156,11 +156,11 @@ out=$(run exec true </dev/null 2>&1 || true)
 expect "agent: eigener Agent gestartet" '[[ -S $agent ]]'
 expect "agent: Key geladen" '[[ $(SSH_AUTH_SOCK=$agent ssh-add -l 2>&1) == *"$fp_plain"* ]]'
 expect "agent: Passphrase-Key ohne Terminal nur gemeldet" '[[ $out == *id_locked* ]]'
-pid1=$(pgrep -f "ssh-agent -a $agent" || true)
+pid1=$(pgrep -f "ssh-agent.* -a $agent" || true)
 run exec true </dev/null >/dev/null 2>&1 || true
-expect "agent: wiederverwendet" '[[ -n $pid1 && $(pgrep -f "ssh-agent -a $agent") == "$pid1" ]]'
+expect "agent: wiederverwendet" '[[ -n $pid1 && $(pgrep -f "ssh-agent.* -a $agent") == "$pid1" ]]'
 log=$(SSH_AUTH_SOCK=$tmp/dead.sock exec_env </dev/null)
-expect "agent: toter Socket fällt zurück" '[[ $(pgrep -f "ssh-agent -a $agent") == "$pid1" ]] && SSH_AUTH_SOCK=$agent ssh-add -l >/dev/null 2>&1'
+expect "agent: toter Socket fällt zurück" '[[ $(pgrep -f "ssh-agent.* -a $agent") == "$pid1" ]] && SSH_AUTH_SOCK=$agent ssh-add -l >/dev/null 2>&1'
 
 # Gelöschte Key-Datei: Meldung, kein Abbruch
 mv "$tmp/id_plain" "$tmp/id_plain.bak"
@@ -183,6 +183,43 @@ expect "ssh-key: erster Pfad bleibt" '[[ $(<"$secrets/id_plain.sshkey") == "$tmp
 mkdir -p "$tmp/ro" && chmod 500 "$tmp/ro"
 rc=0; XDG_RUNTIME_DIR=$tmp/ro run exec true </dev/null >/dev/null 2>&1 || rc=$?
 expect "agent: XDG_RUNTIME_DIR schreibgeschützt bricht nicht ab" '[[ $rc == 0 ]]'
+
+# Nur wer in den Container geht, lädt Keys; down fragt nie nach einer Passphrase
+SSH_AUTH_SOCK=$agent ssh-add -D >/dev/null 2>&1 || true
+run down </dev/null >/dev/null 2>&1 || true
+expect "agent: down lädt keine Keys" '[[ $(SSH_AUTH_SOCK=$agent ssh-add -l 2>&1) != *"$fp_plain"* ]]'
+
+# Symlink: Name und Pfad des Links, nicht des Ziels
+ln -s "$tmp/id_plain" "$tmp/id_link"
+run secret set --ssh-key "$tmp/id_link" >/dev/null 2>&1 || true
+expect "ssh-key: Symlink unter eigenem Namen" '[[ $(<"$secrets/id_link.sshkey") == "$tmp/id_link" ]]'
+out=$(run secret rm id_link 2>&1) || true
+expect "ssh-key: Symlink entfernbar" '[[ ! -e $secrets/id_link.sshkey ]]'
+rc=0; out=$(run secret rm id_nope 2>&1) || rc=$?
+expect "ssh-key: rm unbekannter Key-Name ist kein Fehler" '[[ $rc == 0 && $out == *"nicht gespeichert"* ]]'
+
+# Die Meldung nennt den wahren Grund (hier: Rechte 0644)
+cp "$tmp/id_plain" "$tmp/id_open" && cp "$tmp/id_plain.pub" "$tmp/id_open.pub" && chmod 644 "$tmp/id_open"
+run secret set --ssh-key "$tmp/id_open" >/dev/null 2>&1 || true
+out=$(run exec true </dev/null 2>&1 || true)
+expect "agent: Meldung nennt den Grund" '[[ $out == *id_open*ignored* ]]'
+run secret rm id_open >/dev/null 2>&1 || true
+
+# Der eigene Agent hat eine Lebensdauer, Keys bleiben nicht bis zum Neustart
+expect "agent: mit Lebensdauer gestartet" '[[ $(pgrep -af "ssh-agent.* -a $agent") == *" -t "* ]]'
+
+# Ein Socket, der nicht antwortet, gilt als kein Agent; devdock startet seinen neu
+pkill -f "ssh-agent.* -a $agent" || true
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$tmp/dead.sock"
+SSH_AUTH_SOCK=$tmp/dead.sock run exec true </dev/null >/dev/null 2>&1 || true
+expect "agent: nicht antwortender Socket fällt zurück" 'ssh_alive=0; SSH_AUTH_SOCK=$agent ssh-add -l >/dev/null 2>&1 || ssh_alive=$?; ((ssh_alive <= 1))'
+
+# Zwei gleichzeitige erste Aufrufe starten genau einen Agent
+mkdir -p "$tmp/run2" && chmod 700 "$tmp/run2"
+pids=()
+for _ in 1 2 3; do XDG_RUNTIME_DIR=$tmp/run2 run exec true </dev/null >/dev/null 2>&1 & pids+=($!); done
+wait "${pids[@]}" || true
+expect "agent: kein doppelter Start" '[[ $(pgrep -fc "ssh-agent.* -a $tmp/run2/") == 1 ]]'
 
 # --- systemd-creds -------------------------------------------------------------
 if command -v systemd-creds >/dev/null \
