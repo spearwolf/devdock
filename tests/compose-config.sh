@@ -178,6 +178,33 @@ ok_if "kaputter Marker: Liste ersetzt" grep -qx 5173 "$broken/.devdock/tailscale
 marker "$broken" '08\n'
 ok_if "kaputter Marker: down geht trotzdem" "$devdock" -w "$broken" down
 
+# Eigene Volumes: Marker per devdock volumes own, die Sandbox nimmt dieselben
+own=$tmp/own
+mkdir -p "$own"
+check "ohne Marker: geteilte Volumes" "$own" \
+  '[.volumes.home.name, .volumes.cache.name, .volumes.addons.name] == ["devdock-home","devdock-cache","devdock-addons"]'
+says "volumes zeigt shared" 'home *shared *devdock-home' "$devdock" -w "$own" volumes
+fails_if "volumes own ohne Namen scheitert" "$devdock" -w "$own" volumes own
+fails_if "volumes own mit Unsinn scheitert" "$devdock" -w "$own" volumes own home sonstwas
+ok_if "volumes own mit Unsinn schreibt keinen Marker" test ! -e "$own/.devdock/own-volumes"
+ok_if "volumes own home" "$devdock" -w "$own" volumes own home
+check "own home: eigenes Home" "$own" '.volumes.home.name | test("^devdock-own-[0-9a-f]{6}-home$")'
+check "own home: Cache und Addons geteilt" "$own" '.volumes.cache.name == "devdock-cache" and .volumes.addons.name == "devdock-addons"'
+ok_if "volumes own cache addons" "$devdock" -w "$own" volumes own cache addons
+check "own cache addons: alle drei eigen" "$own" \
+  '[.volumes[].name | test("^devdock-own-[0-9a-f]{6}-(home|cache|addons)$")] | all'
+sandbox "Sandbox nimmt dieselben eigenen Volumes" "$own" \
+  '[.volumes[].name | test("^devdock-own-[0-9a-f]{6}-(home|cache|addons)$")] | all'
+says "volumes zeigt own" 'cache *own *devdock-own-' "$devdock" -w "$own" volumes
+ok_if "volumes shared home" "$devdock" -w "$own" volumes shared home
+check "shared home: nur das Home geteilt" "$own" \
+  '.volumes.home.name == "devdock-home" and (.volumes.cache.name | endswith("-cache")) and .volumes.cache.name != "devdock-cache"'
+ok_if "volumes shared cache addons" "$devdock" -w "$own" volumes shared cache addons
+ok_if "alle shared löscht den Marker" test ! -e "$own/.devdock/own-volumes"
+printf 'home\nsonstwas\n' > "$own/.devdock/own-volumes"
+rejects "Marker mit unbekanntem Namen wird abgelehnt" "$own"
+rm "$own/.devdock/own-volumes"
+
 # Der Auth-Key aus .env ist für den Sidecar, nicht für jeden Prozess in dev
 keyed=$tmp/keyed
 marker "$keyed" ''

@@ -37,6 +37,7 @@ container from the shared image devdock:latest. The workspace appears inside
 under the same path as on the host, so `docker run -v $PWD:...` from within
 works against the host daemon. Home, caches and optional tools live in shared
 volumes and survive `devdock down`; the container itself is throwaway.
+`devdock volumes own` gives a workspace volumes of its own instead.
 
 Without a COMMAND, devdock starts the container if needed and attaches to the
 tmux session "devdock". That is the everyday entry point.
@@ -116,13 +117,29 @@ IMAGE
 
 OVERVIEW (all workspaces)
   status        The image and every devdock container, online or offline,
-                marked when it runs on an outdated image, with Tailscale or
-                as offline sandbox.
+                marked when it runs on an outdated image, with Tailscale, as
+                offline sandbox or with volumes of its own.
                 Also says when the image lacks changes from the repo.
                   devdock status
   ports         Listening servers in all running workspaces and the URL under
                 which the host reaches each of them.
                   devdock ports
+
+VOLUMES (this workspace)
+  A clean room: instead of a shared volume (home, cache, addons) the
+  workspace gets one of its own, <project>-NAME. An own home starts fresh
+  from the image, without the logins, shell history and configs of other
+  workspaces. The offline sandbox uses the same volumes. own/shared only
+  edit <workspace>/.devdock/own-volumes; the next `devdock` recreates the
+  container.
+
+  volumes       Show which volume each NAME uses, shared or own.
+  volumes own NAME...
+                Use own volumes for NAME (home, cache, addons).
+                  devdock volumes own home cache addons && devdock
+  volumes shared NAME...
+                Back to the shared ones. Own volumes stay until
+                `docker volume rm <project>-NAME` or `destroy --volumes`.
 
 TAILSCALE (this workspace)
   Puts a single workspace into your tailnet via a sidecar container; the
@@ -191,7 +208,8 @@ SETUP AND CLEANUP
                 too) and the image. Asks first unless -y (--yes).
                 --volumes  also delete the shared volumes: home with gh and
                            Claude logins, shell history, caches, optional
-                           tools, Tailscale identities (logged out first)
+                           tools, own volumes of single workspaces,
+                           Tailscale identities (logged out first)
                   devdock destroy
                   devdock destroy -y --volumes
 
@@ -272,6 +290,8 @@ CHEAT SHEET
                               (pnpm install, playwright install); the
                               sandbox sees the same workspace and caches
   Separate config per client  DEVDOCK_ENV=~/secrets/work.env devdock
+  Clean room for one project  devdock volumes own home cache addons,
+                              then devdock
   Claude on your subscription claude setup-token on the host, then
                               devdock secret set CLAUDE_CODE_OAUTH_TOKEN
   Get tokens out of .env      devdock secret import
@@ -712,7 +732,7 @@ devdock_containers() {
 }
 
 show_status() {
-  local image_id id state status dir container_image compose_project network notes seen=0 stale
+  local image_id id state status dir container_image compose_project network mounts own notes seen=0 stale
   image_id=$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
   if [[ -n $image_id ]]; then
     docker image ls "$image" --format 'image  {{.Repository}}:{{.Tag}}  {{.ID}}  {{.Size}}  {{.CreatedSince}}'
@@ -726,8 +746,8 @@ show_status() {
   echo
   {
     while IFS=$'\t' read -r id state status; do
-      IFS=$'\t' read -r dir container_image compose_project network \
-        < <(docker inspect -f $'{{.Config.WorkingDir}}\t{{.Image}}\t{{index .Config.Labels "com.docker.compose.project"}}\t{{.HostConfig.NetworkMode}}' "$id")
+      IFS=$'\t' read -r dir container_image compose_project network mounts \
+        < <(docker inspect -f $'{{.Config.WorkingDir}}\t{{.Image}}\t{{index .Config.Labels "com.docker.compose.project"}}\t{{.HostConfig.NetworkMode}}\t{{range .Mounts}}{{.Name}} {{end}}' "$id")
       notes=
       [[ $dir == "$workspace" ]] && { notes="dieser Workspace"; seen=1; }
       [[ -n $image_id && $container_image != "$image_id" ]] && notes+="${notes:+, }altes Image"
@@ -736,6 +756,8 @@ show_status() {
         notes+="${notes:+, }tailscale"
       fi
       [[ $network == none ]] && notes+="${notes:+, }offline-sandbox"
+      own=$(tr ' ' '\n' <<<"$mounts" | sed -nE '/^devdock-(home|cache|addons)$/d; s/^devdock-.+-(home|cache|addons)$/\1/p' | sort -u | paste -sd ' ')
+      [[ -n $own ]] && notes+="${notes:+, }eigen: $own"
       [[ $state == running ]] && state=online || state=offline
       printf '%s\t%s\t%s\t%s\n' "$state" "${dir/#$HOME/\~}" "$status" "$notes"
     # Nur dev: Der Tailscale-Sidecar trägt dasselbe Label, aber keinen Workspace
@@ -803,6 +825,8 @@ destroy() {
       docker volume ls -q --filter label=com.docker.compose.volume=tailscale-state | grep '^devdock-' || true
     )
     existing+=("${ts_volumes[@]}")
+    # Eigene Volumes einzelner Workspaces (devdock volumes own)
+    mapfile -t -O "${#existing[@]}" existing < <(docker volume ls -q --filter label=devdock.own-volume)
   fi
 
   local has_image=0
@@ -815,7 +839,7 @@ destroy() {
   echo "Gelöscht wird:"
   ((${#ids[@]})) && echo "  ${#ids[@]} Container (alle Workspaces, auch laufende)"
   ((has_image)) && echo "  Image $image"
-  ((${#existing[@]})) && echo "  Volumes ${existing[*]} (Home samt gh- und Claude-Login, Caches, optionale Tools, Tailnet-Identitäten)"
+  ((${#existing[@]})) && echo "  Volumes ${existing[*]} (Homes samt gh- und Claude-Login, Caches, optionale Tools, Tailnet-Identitäten)"
 
   if ((!yes)); then
     [[ -t 0 ]] || die "destroy fragt nach; ohne Terminal nur mit -y"
@@ -983,6 +1007,40 @@ slug=$(basename "$workspace")
 slug=${slug,,}
 slug=${slug//[^a-z0-9]/-}
 project="devdock-${slug}-$(printf %s "$workspace" | checksum 1 | cut -c1-6)"
+# --- Eigene Volumes -----------------------------------------------------------
+#
+# <workspace>/.devdock/own-volumes (devdock volumes own) nennt je Zeile eines
+# der geteilten Volumes home, cache, addons. Der Workspace bekommt dafür ein
+# eigenes, <project>-NAME: ein Clean Room ohne die Logins, Caches und Tools der
+# anderen. Der Name hängt am Projekt ohne -offline, so nimmt die
+# Offline-Sandbox des Workspaces dieselben Volumes. Compose liest die Namen aus
+# DEVDOCK_HOME_VOLUME, DEVDOCK_CACHE_VOLUME und DEVDOCK_ADDONS_VOLUME.
+volumes_marker=$workspace/.devdock/own-volumes
+volume_names=(home cache addons)
+volume_base=$project
+
+# Die Namen aus dem Marker, einer pro Zeile; anderes bricht ab
+own_volumes() {
+  local line
+  [[ -f $volumes_marker ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%%#*}
+    line=${line//[[:space:]]/}
+    [[ -z $line ]] && continue
+    [[ " ${volume_names[*]} " == *" $line "* ]] || die "$volumes_marker: '$line' ist keines von ${volume_names[*]}"
+    echo "$line"
+  done < "$volumes_marker"
+}
+
+own_list=$(own_volumes) || exit 1
+for name in "${volume_names[@]}"; do
+  var=DEVDOCK_${name^^}_VOLUME
+  export "$var=devdock-$name"
+  if [[ $'\n'$own_list$'\n' == *$'\n'$name$'\n'* ]]; then
+    export "$var=$volume_base-$name"
+  fi
+done
+
 # Die Offline-Sandbox ist ein eigenes Projekt: Sie läuft neben dem normalen
 # Container, und keiner der beiden ersetzt den anderen
 if ((sandbox)); then
@@ -1145,8 +1203,10 @@ compose() {
 legacy_volumes=(devdock-gh:config/gh devdock-claude:claude devdock-atuin:local/share/atuin)
 
 init_home_volume() {
-  local entry volume mounts=() migrated=()
-  for entry in "${legacy_volumes[@]}"; do
+  local entry volume mounts=() migrated=() labels=()
+  # Die alten Volumes gehören ins geteilte Home, nicht in ein eigenes
+  [[ $DEVDOCK_HOME_VOLUME == devdock-home ]] || labels=(--label "devdock.own-volume=$workspace")
+  ((${#labels[@]})) || for entry in "${legacy_volumes[@]}"; do
     volume=${entry%%:*}
     docker volume inspect "$volume" >/dev/null 2>&1 || continue
     # Ein laufender Container schreibt womöglich gerade hinein (Claude Code)
@@ -1156,8 +1216,8 @@ init_home_volume() {
     migrated+=("$volume")
   done
   docker image inspect "$image" >/dev/null 2>&1 || build_image
-  docker volume create devdock-home >/dev/null
-  if ! docker run --rm --user 0 --entrypoint bash -v devdock-home:/home-volume "${mounts[@]}" \
+  docker volume create "${labels[@]}" "$DEVDOCK_HOME_VOLUME" >/dev/null
+  if ! docker run --rm --user 0 --entrypoint bash -v "$DEVDOCK_HOME_VOLUME:/home-volume" "${mounts[@]}" \
     "$image" -c '
       set -euo pipefail
       uid=$1 gid=$2
@@ -1172,8 +1232,8 @@ init_home_volume() {
       done
       chown -R "$uid:$gid" .
     ' bash "$DEVDOCK_UID" "$DEVDOCK_GID" "${legacy_volumes[@]}"; then
-    docker volume rm devdock-home >/dev/null
-    die "devdock-home ließ sich nicht einrichten"
+    docker volume rm "$DEVDOCK_HOME_VOLUME" >/dev/null
+    die "$DEVDOCK_HOME_VOLUME ließ sich nicht einrichten"
   fi
   ((${#migrated[@]} == 0)) && return 0
   note "devdock-home hat ${migrated[*]} übernommen; nach einem Blick hinein können sie weg: docker volume rm ${migrated[*]}"
@@ -1188,7 +1248,7 @@ init_home_volume() {
 migrate_gitconfig() {
   local status=0
   docker image inspect "$image" >/dev/null 2>&1 || build_image
-  docker run --rm --user 0 --entrypoint bash -v devdock-home:/home-volume \
+  docker run --rm --user 0 --entrypoint bash -v "$DEVDOCK_HOME_VOLUME:/home-volume" \
     -v "$config_dir/gitconfig:/legacy/gitconfig:ro" "$image" -c '
       set -euo pipefail
       install -d -o "$1" -g "$2" /home-volume/config/git
@@ -1198,9 +1258,9 @@ migrate_gitconfig() {
       chown "$1:$2" config
     ' bash "$DEVDOCK_UID" "$DEVDOCK_GID" || status=$?
   case $status in
-    0) note "$config_dir/gitconfig liegt jetzt als ~/.config/git/config im Volume devdock-home" ;;
-    3) note "~/.config/git/config gibt es schon im Volume devdock-home, $config_dir/gitconfig wird nicht übernommen" ;;
-    *) die "$config_dir/gitconfig ließ sich nicht ins Volume devdock-home übernehmen" ;;
+    0) note "$config_dir/gitconfig liegt jetzt als ~/.config/git/config im Volume $DEVDOCK_HOME_VOLUME" ;;
+    3) note "~/.config/git/config gibt es schon im Volume $DEVDOCK_HOME_VOLUME, $config_dir/gitconfig wird nicht übernommen" ;;
+    *) die "$config_dir/gitconfig ließ sich nicht ins Volume $DEVDOCK_HOME_VOLUME übernehmen" ;;
   esac
   mv "$config_dir/gitconfig" "$config_dir/gitconfig.migrated"
   note "die alte Datei heißt jetzt $config_dir/gitconfig.migrated und wird nicht mehr eingebunden"
@@ -1252,9 +1312,19 @@ compose_up() {
     TS_AUTHKEY=$(secret_read TS_AUTHKEY) || note "TS_AUTHKEY ließ sich nicht aus dem Secret-Store lesen"
     export TS_AUTHKEY
   fi
-  docker volume inspect devdock-home >/dev/null 2>&1 || init_home_volume
-  for volume in "${shared_volumes[@]}"; do
-    docker volume inspect "$volume" >/dev/null 2>&1 || docker volume create "$volume" >/dev/null
+  docker volume inspect "$DEVDOCK_HOME_VOLUME" >/dev/null 2>&1 || init_home_volume
+  if [[ -z $running && -n $own_list ]]; then
+    note "eigene Volumes:" $own_list "(zurück zu den geteilten: devdock volumes shared NAME...)"
+  fi
+  # Ohne devdock-home: Ein leer angelegtes hätte nicht die Unterverzeichnisse,
+  # die init_home_volume einem geteilten Home später mitgibt
+  for volume in "$DEVDOCK_CACHE_VOLUME" "$DEVDOCK_ADDONS_VOLUME"; do
+    docker volume inspect "$volume" >/dev/null 2>&1 && continue
+    if [[ $volume == devdock-cache || $volume == devdock-addons ]]; then
+      docker volume create "$volume" >/dev/null
+    else
+      docker volume create --label "devdock.own-volume=$workspace" "$volume" >/dev/null
+    fi
   done
   [[ -f $config_dir/gitconfig ]] && migrate_gitconfig
   # --remove-orphans: nach "devdock tailscale off" verschwindet der Sidecar
@@ -1330,6 +1400,69 @@ in_container() {
     dev "$@"
 }
 
+# Legt <workspace>/.devdock/ an; es ist lokaler Zustand und gehört nicht ins Repo
+state_dir() {
+  [[ -d $workspace/.devdock ]] && return 0
+  mkdir -p "$workspace/.devdock"
+  echo '*' > "$workspace/.devdock/.gitignore"
+}
+
+# --- devdock volumes ---------------------------------------------------------
+#
+# own/shared schalten nur den Marker; das nächste devdock erstellt den
+# Container mit den anderen Volumes neu. Ein eigenes Volume bleibt nach shared
+# stehen, bis man es löscht, und kommt mit own unverändert zurück.
+
+volumes_cmd() {
+  local action=${1:-} name var kept=()
+  if [[ -z $action ]]; then
+    for name in "${volume_names[@]}"; do
+      var=DEVDOCK_${name^^}_VOLUME
+      if [[ ${!var} == "devdock-$name" ]]; then
+        printf '%s\tshared\t%s\n' "$name" "${!var}"
+      else
+        printf '%s\town\t%s\n' "$name" "${!var}"
+      fi
+    done | column -t -s $'\t'
+    return 0
+  fi
+  shift
+  [[ $action == own || $action == shared ]] || die "volumes: unbekannter Unterbefehl '$action' (own, shared)"
+  (($#)) || die "volumes $action braucht mindestens einen Namen: ${volume_names[*]}"
+  for name; do
+    [[ " ${volume_names[*]} " == *" $name "* ]] || die "volumes: '$name' ist keines von ${volume_names[*]}"
+  done
+  for name in $own_list; do
+    [[ " $* " == *" $name "* ]] || kept+=("$name")
+  done
+  [[ $action == own ]] && kept+=("$@")
+  state_dir
+  if ((${#kept[@]})); then
+    {
+      echo "# devdock volumes: je Zeile ein Volume (home, cache, addons), das dieser"
+      echo "# Workspace für sich hat statt geteilt mit den anderen."
+      for name in "${volume_names[@]}"; do
+        [[ " ${kept[*]} " == *" $name "* ]] && echo "$name"
+      done
+    } > "$volumes_marker"
+  else
+    rm -f "$volumes_marker"
+  fi
+  for name; do
+    if [[ $action == own ]]; then
+      note "$name: eigenes Volume $volume_base-$name"
+    else
+      note "$name: geteiltes Volume devdock-$name"
+      if docker volume inspect "$volume_base-$name" >/dev/null 2>&1; then
+        note "$volume_base-$name bleibt stehen (löschen: docker volume rm $volume_base-$name)"
+      fi
+    fi
+  done
+  if [[ -n $(compose ps -q --status running dev 2>/dev/null) ]]; then
+    note "der Container läuft noch mit den alten Volumes; das nächste devdock erstellt ihn neu, laufende tmux-Sessions enden dabei"
+  fi
+}
+
 # --- devdock tailscale -------------------------------------------------------
 #
 # on/off schalten nur die Marker-Datei; wirksam wird das beim nächsten
@@ -1363,7 +1496,7 @@ has_state_volume() {
 # on [--persistent|--ephemeral] [PORT...]: Ports ersetzen die Liste, ein Flag
 # den Modus; was fehlt, bleibt, wie es ist (neu: ephemeral, keine Ports)
 tailscale_on() {
-  local arg mode dir=${ts_marker%/*} persistent=0 ports=() new_ports=0
+  local arg mode persistent=0 ports=() new_ports=0
   if tailscale_persistent; then
     persistent=1
   fi
@@ -1382,11 +1515,7 @@ tailscale_on() {
   if ((!new_ports)); then
     mapfile -t ports < <(tailscale_ports 2>/dev/null || true)
   fi
-  if [[ ! -d $dir ]]; then
-    mkdir -p "$dir"
-    # .devdock/ ist lokaler Zustand und gehört nicht ins Repo
-    echo '*' > "$dir/.gitignore"
-  fi
+  state_dir
   {
     echo "# devdock tailscale: ein Port pro Zeile, publiziert auf 127.0.0.1 des Hosts."
     echo "# Die Zeile \"persistent\" behält die Tailnet-Identität über Neustarts,"
@@ -1513,6 +1642,7 @@ case $cmd in
   ps) compose ps "$@" ;;
   logs) compose logs "$@" ;;
   config) compose config "$@" ;;
+  volumes) volumes_cmd "$@" ;;
   tailscale)
     ((!sandbox)) || die "die Offline-Sandbox hat kein Netz und damit kein Tailscale (ohne --offline-sandbox aufrufen)"
     tailscale_cmd "$@"

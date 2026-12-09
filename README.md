@@ -73,7 +73,7 @@ flowchart LR
 ```
 
 - **Ein Container pro Workspace.** Jeder Workspace ist ein eigenes Compose-Projekt mit einem `dev`-Container aus dem gemeinsamen Image `devdock:latest`. Der Workspace hängt unter demselben Pfad wie auf dem Host darin. `--offline-sandbox` startet daneben ein zweites Projekt (`…-offline`) für denselben Workspace, ohne Netz, Docker-Socket, SSH-Agent und Secrets aus dem Store (was in `.env` steht, bekommt sie trotzdem).
-- **Geteilt wird über drei Volumes.** `devdock-home` (Logins, Shell-History, Neovim, Claude Code), `devdock-cache` und `devdock-addons` hängen in jedem Container. Ein `gh auth login` oder `/login` gilt damit für alle Workspaces. Nur `tailscale-state` gehört einem einzelnen Projekt.
+- **Geteilt wird über drei Volumes.** `devdock-home` (Logins, Shell-History, Neovim, Claude Code), `devdock-cache` und `devdock-addons` hängen in jedem Container. Ein `gh auth login` oder `/login` gilt damit für alle Workspaces. Nur `tailscale-state` gehört einem einzelnen Projekt, ebenso [eigene Volumes](#eigene-volumes-pro-workspace) nach `devdock volumes own`.
 - **Netz.** Normal teilt `dev` das Netz des Hosts (`localhost` ist beidseitig derselbe). Mit `devdock tailscale on` hängt `dev` im Netz-Namespace eines Sidecars, die Sandbox hat gar keins.
 - **Config und Secrets.** `.env` geht als Variablen in jeden `dev`-Container, Secrets aus `secrets/` nur per `exec -e` an Shell, tmux und `exec`, `TS_AUTHKEY` nur an den Sidecar. Vom Host kommen außerdem read-only die gefilterte Git-Config, tmux-Config und, falls vorhanden, Wayland und GPU. `.env` und `secrets/` selbst sind nie eingebunden und werden verdeckt, falls sie im Workspace liegen (siehe [Secrets](#secrets)).
 
@@ -93,6 +93,7 @@ flowchart LR
 ./devdock config             # zusammengesetzte Compose-Config samt aller Overlays
 ./devdock status             # Image und alle devdock-Container: online/offline
 ./devdock ports              # erreichbare Server aller laufenden Workspaces
+./devdock volumes own home   # Clean Room: eigenes Home statt devdock-home (siehe Eigene Volumes)
 ./devdock tailscale on       # Workspace ins Tailnet (siehe Tailscale)
 ./devdock --offline-sandbox  # zweiter Container ohne Internet, neben dem normalen (siehe Offline-Sandbox)
 ./devdock secret set GH_TOKEN # Token verschlüsselt ablegen statt in .env (siehe Secrets)
@@ -100,7 +101,7 @@ flowchart LR
 ./devdock --help             # alle Kommandos mit Beispielen und Cheat Sheet (englisch)
 ```
 
-`status` und `destroy` sehen alle Workspaces, nicht nur den aktuellen. `status` markiert Container, die nach einem `build` noch auf dem alten Image laufen, und Offline-Sandboxes. Ein laufender Container wird im Betrieb nicht ersetzt: Weitere Aufrufe von `./devdock`, `up`, `shell` oder `exec` hängen sich an ihn an und weisen darauf hin, dass er noch auf dem alten Image läuft. Das neue Image übernimmt er erst nach `./devdock down` und dem nächsten Start. Ein angehaltener Container dagegen startet gleich mit dem neuen Image, denn Compose erstellt ihn bei geänderter Image-ID neu. `destroy` muss vor dem Image alle Container entfernen, auch laufende, sonst verweigert Docker das Löschen. Die Volumes bleiben dabei stehen, `destroy --volumes` nimmt auch sie mit (also das Home samt gh- und Claude-Login und Shell-History, die Caches und die optionalen Tools). `-y` (`--yes`) überspringt die Rückfrage.
+`status` und `destroy` sehen alle Workspaces, nicht nur den aktuellen. `status` markiert Container, die nach einem `build` noch auf dem alten Image laufen, Offline-Sandboxes und Container mit eigenen Volumes (»eigen: home cache«). Ein laufender Container wird im Betrieb nicht ersetzt: Weitere Aufrufe von `./devdock`, `up`, `shell` oder `exec` hängen sich an ihn an und weisen darauf hin, dass er noch auf dem alten Image läuft. Das neue Image übernimmt er erst nach `./devdock down` und dem nächsten Start. Ein angehaltener Container dagegen startet gleich mit dem neuen Image, denn Compose erstellt ihn bei geänderter Image-ID neu. `destroy` muss vor dem Image alle Container entfernen, auch laufende, sonst verweigert Docker das Löschen. Die Volumes bleiben dabei stehen, `destroy --volumes` nimmt auch sie mit (also das Home samt gh- und Claude-Login und Shell-History, die eigenen Volumes einzelner Workspaces, die Caches und die optionalen Tools). `-y` (`--yes`) überspringt die Rückfrage.
 
 Ob dem Image Änderungen aus dem Repo fehlen, erkennt `devdock` selbst. Der Build trägt für jede Datei, die er ins Image kopiert (`Dockerfile`, die Dateien aus `config/`, die Scripts aus `bin/`), einen Hash ins Label `devdock.sources` ein. Passt einer nicht mehr zum Repo, etwa nach einem `git pull`, nennen `./devdock status` und jeder Start (`./devdock`, `up`, `shell`, `exec`) die geänderten Dateien und dass ein `./devdock build` fällig ist. Ausnahme ist `config/starship.toml`: Sie ist nur die Vorlage für ein neues Home-Volume, ein Build änderte an `~/.config/starship.toml` nichts. Bei ihr steht stattdessen, wie man die neue Fassung ins Volume übernimmt. Ein Image ohne das Label stammt aus einer älteren devdock-Version, sein Stand ist unbekannt. Nicht abgedeckt sind Änderungen außerhalb des Repos: ein neues Ubuntu-Basis-Image, neue `latest`-Versionen der mise-Tools (dafür `build --upgrade`) und neue Commits in der Neovim-Config. Welche Dateien zählen, steht in `image_sources` in `devdock`; `tests/image-sources.sh` prüft, dass die Liste zu den `COPY`-Zeilen im `Dockerfile` passt.
 
@@ -123,6 +124,18 @@ Was der Build selbst in `~/.config` und `~/.local` anlegt (Neovim-Config samt Pl
 Die Tools aus `config/mise.toml` gehören dagegen dem Image. mise installiert sie in seine System-Ebene (`/etc/mise/config.toml`, `/usr/local/share/mise`), die das Volume nicht verdeckt, und jeder Rebuild bringt neue Versionen mit. `~/.config/mise/config.toml` gilt zusätzlich und ist für eigene Tools da (`mise use -g …`). Die landen wie die Versionen, die ein Projekt pinnt, in `~/.local/share/mise` und überleben damit `./devdock down`, für alle Workspaces. Eine Kopie von `config/mise.toml` gehört nicht dorthin: Sie bliebe nach einem Rebuild auf dem alten Stand, und mise installierte die alten Versionen nebenher ins Volume.
 
 Docker verweigert einen subpath-Mount, dessen Verzeichnis fehlt. `./devdock` legt das Volume deshalb selbst an, gleich samt Unterverzeichnissen. Gibt es dabei noch die Volumes des alten Layouts (`devdock-gh`, `devdock-claude`, `devdock-atuin`), übernimmt es deren Inhalt und lässt sie stehen; gelöscht werden sie von Hand. Ist eines davon noch in einem laufenden Container eingebunden, bricht es ab, bis der gestoppt ist.
+
+### Eigene Volumes pro Workspace
+
+`devdock volumes own NAME...` gibt dem Workspace einen Clean Room: Statt der geteilten Volumes `devdock-home`, `devdock-cache` und `devdock-addons` bekommt er für jeden genannten Namen (`home`, `cache`, `addons`) ein eigenes Volume `<projekt>-NAME`.
+
+- **`home`** startet frisch auf dem Stand des Images (Neovim, Starship, aus `/opt/devdock/skel`), ohne gh- und Claude-Login, Shell-History, eigene mise-Tools und Git-Config der anderen Workspaces. Logins braucht es darin einmal neu (`gh auth login`, `/login`), oder sie kommen als Tokens aus dem [Secret-Store](#secrets), den jeder Workspace bekommt.
+- **`cache`** beginnt leer: pnpm-Store, Go-Cache und Playwright-Browser lädt der Workspace selbst.
+- **`addons`** beginnt ohne optionale Tools; `install-hermes` und Co. installieren dann nur für diesen Workspace.
+
+Die Offline-Sandbox desselben Workspaces benutzt dieselben eigenen Volumes. `devdock volumes shared NAME...` schaltet zurück, `devdock volumes` zeigt, was gilt. Gespeichert wird das in `.devdock/own-volumes` im Workspace, ein Name pro Zeile. Wirksam wird ein Wechsel beim nächsten `./devdock`, das einen laufenden Container dafür neu erstellt (laufende tmux-Sessions enden).
+
+Ein eigenes Volume bleibt nach `shared` stehen und kommt beim nächsten `own` unverändert zurück. Weg ist es erst mit `docker volume rm <projekt>-NAME` (der Name steht in der Meldung von `shared`) oder `destroy --volumes`. Ein Neuanfang im Clean Room ist also `./devdock down`, `docker volume rm <projekt>-home`, `./devdock`.
 
 ## Eigene Shell-Scripts pro Workspace
 

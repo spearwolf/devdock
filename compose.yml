@@ -79,19 +79,21 @@ services:
       # Unterverzeichnis; ~/.hermes, ~/.ok usw. sind im Image dorthin verlinkt
       - addons:/home/${DEVDOCK_USER}/.addons
 
-# Feste Namen: alle Workspaces teilen sich Caches (pnpm-Store, Go-Build-Cache,
+# Alle Workspaces teilen sich Caches (pnpm-Store, Go-Build-Cache,
 # Playwright-Browser), das Home (~/.config samt gh-Login, ~/.local samt
-# Shell-History, ~/.claude) und die optional installierten Tools samt Daten.
+# Shell-History, ~/.claude) und die optional installierten Tools samt Daten:
+# devdock-cache, devdock-home, devdock-addons. Mit devdock volumes own bekommt
+# ein Workspace stattdessen eigene, ./devdock setzt dann die Namen.
 # external, weil jeder Workspace ein eigenes Compose-Projekt ist und keines die
 # Volumes besitzen soll; ./devdock legt sie an, bei devdock-home samt den
 # Unterverzeichnissen, ohne die Docker einen subpath-Mount verweigert.
 volumes:
   cache:
-    name: devdock-cache
+    name: ${DEVDOCK_CACHE_VOLUME:?bitte über ./devdock starten}
     external: true
   home:
-    name: devdock-home
+    name: ${DEVDOCK_HOME_VOLUME:?bitte über ./devdock starten}
     external: true
   addons:
-    name: devdock-addons
+    name: ${DEVDOCK_ADDONS_VOLUME:?bitte über ./devdock starten}
     external: true
