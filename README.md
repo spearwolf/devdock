@@ -150,7 +150,7 @@ Ein eigenes Volume bleibt nach `shared` stehen und kommt beim nächsten `own` un
 | `compose.yml` | immer | Workspace, Volumes, Host-Netz, `/etc/localtime` |
 | `compose.docker.yml` | immer, außer in der Offline-Sandbox | Docker-Socket (GID per `group_add`) |
 | `compose.offline.yml` | `--offline-sandbox` | kein Netz außer dem eigenen Loopback (siehe [Offline-Sandbox](#offline-sandbox)) |
-| `compose.ssh.yml` | `SSH_AUTH_SOCK` gesetzt, nicht in der Offline-Sandbox | nur der Agent-Socket, nicht das `~/.ssh` des Hosts, keine Keys |
+| `compose.ssh.yml` | ein Agent antwortet (`SSH_AUTH_SOCK` oder unter Linux der eigene), nicht in der Offline-Sandbox | nur der Agent-Socket, nicht das `~/.ssh` des Hosts, keine Keys |
 | `compose.wayland.yml` | `WAYLAND_DISPLAY` gesetzt | Wayland-Socket, Toolkit-Variablen für Wayland |
 | `compose.gpu.yml` | Wayland + `/dev/dri` vorhanden | Render-Nodes samt video/render-Gruppe |
 | `compose.tmux.yml` | `~/.config/tmux/tmux.conf` oder `~/.tmux.conf` | tmux-Config, read-only |
@@ -346,6 +346,8 @@ Ein gespeichertes Secret geht wie der Key des [LLM-Proxys](#llm-proxy) nur an di
 Ein neuer Wert erreicht eine laufende tmux-Session nicht, die hat ihre Umgebung vom ersten Aufruf; dafür `./devdock down` und neu starten. Bekannte Secrets (`GH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GREENPT_API_KEY`, `INFOMANIAK_API_KEY`, `LLM_PROXY_KEY`, `TS_AUTHKEY`), die noch mit Wert in `.env` stehen, nennt `./devdock` beim Start und in `secret list`. Dort funktionieren sie weiter, nur eben im Klartext. `./devdock secret import` übernimmt sie und lässt in `.env` an ihrer Stelle einen Kommentar. Speichern lässt sich aber jeder Name.
 
 `secret set --ssh-key PATH` merkt sich einen SSH-Key des Hosts: In `secrets/NAME.sshkey` steht nur sein Pfad, der Key selbst wird nicht kopiert, und NAME ist sein Dateiname (`secret rm id_work`). Bei jedem Aufruf lädt `./devdock` ihn in den SSH-Agent, falls er dort fehlt; die Passphrase fragt `ssh-add` im Terminal des Hosts, danach bleibt er bis zum Ende der Sitzung des Agents geladen. In den Container gelangt er nur als Teil des Agents, nie als Variable.
+
+Einen Agent muss niemand von Hand starten. Antwortet unter `SSH_AUTH_SOCK` keiner (Variable fehlt, oder sie stammt aus einer alten Sitzung), startet `./devdock` unter Linux einen eigenen unter `$XDG_RUNTIME_DIR/devdock/ssh-agent.sock` und nimmt ihn beim nächsten Aufruf wieder, solange er läuft. Auf dem Mac gibt es immer den Agent von launchd. Ein Container hängt am Socket, den er beim Start bekommen hat: Wird der Agent danach neu gestartet, erreicht ihn der Container erst nach `./devdock down`.
 
 #### Im Container verdeckt
 

@@ -7,7 +7,7 @@ set -euo pipefail
 
 devdock=$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/../devdock")
 tmp=$(mktemp -d)
-trap 'kill "${sock_pid:-}" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+trap 'kill "${sock_pid:-}" 2>/dev/null || true; pkill -f "ssh-agent -a $tmp/" || true; rm -rf "$tmp"' EXIT
 export DEVDOCK_CONFIG=$tmp/config
 mkdir -p "$DEVDOCK_CONFIG" "$tmp/ws" "$tmp/bin"
 secrets=$DEVDOCK_CONFIG/secrets
@@ -144,6 +144,30 @@ expect "ssh-key: kein exec -e" '[[ $log != *"ENV id_test"* ]]'
 expect "ssh-key: rm mit Pfadtrick scheitert" '! run secret rm ../secrets/id_test >/dev/null 2>&1'
 run secret rm id_test >/dev/null 2>&1 || true
 expect "ssh-key: rm entfernt Marker" '[[ ! -e $secrets/id_test.sshkey ]]'
+
+# Kein Agent: devdock startet seinen eigenen und lädt den Key ohne Passphrase
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/id_plain"
+ssh-keygen -q -t ed25519 -N 'geheim' -f "$tmp/id_locked"
+run secret set --ssh-key "$tmp/id_plain" >/dev/null 2>&1 || true
+run secret set --ssh-key "$tmp/id_locked" >/dev/null 2>&1 || true
+fp_plain=$(ssh-keygen -lf "$tmp/id_plain.pub" | awk '{print $2}')
+agent=$tmp/run/devdock/ssh-agent.sock
+out=$(run exec true </dev/null 2>&1 || true)
+expect "agent: eigener Agent gestartet" '[[ -S $agent ]]'
+expect "agent: Key geladen" '[[ $(SSH_AUTH_SOCK=$agent ssh-add -l 2>&1) == *"$fp_plain"* ]]'
+expect "agent: Passphrase-Key ohne Terminal nur gemeldet" '[[ $out == *id_locked* ]]'
+pid1=$(pgrep -f "ssh-agent -a $agent" || true)
+run exec true </dev/null >/dev/null 2>&1 || true
+expect "agent: wiederverwendet" '[[ -n $pid1 && $(pgrep -f "ssh-agent -a $agent") == "$pid1" ]]'
+log=$(SSH_AUTH_SOCK=$tmp/dead.sock exec_env </dev/null)
+expect "agent: toter Socket fällt zurück" '[[ $(pgrep -f "ssh-agent -a $agent") == "$pid1" ]] && SSH_AUTH_SOCK=$agent ssh-add -l >/dev/null 2>&1'
+
+# Gelöschte Key-Datei: Meldung, kein Abbruch
+mv "$tmp/id_plain" "$tmp/id_plain.bak"
+SSH_AUTH_SOCK=$agent ssh-add -D >/dev/null 2>&1 || true
+rc=0; out=$(run exec true </dev/null 2>&1) || rc=$?
+expect "agent: fehlende Datei gemeldet" '[[ $out == *id_plain* ]]'
+expect "agent: Start läuft weiter" '[[ $rc == 0 ]]'
 
 # --- systemd-creds -------------------------------------------------------------
 if command -v systemd-creds >/dev/null \

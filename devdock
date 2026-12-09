@@ -255,7 +255,8 @@ ENVIRONMENT
     DEVDOCK_NEOVIM_CONFIG  git URL of the Neovim config, used by `build`
     TS_EXTRA_ARGS          extra `tailscale up` flags, e.g. --shields-up
   Picked up from the host automatically, when present: the SSH agent
-  socket (SSH_AUTH_SOCK; not the host's ~/.ssh, no keys), Wayland display
+  socket (SSH_AUTH_SOCK; not the host's ~/.ssh, no keys; without a live
+  agent, Linux uses its own one in $XDG_RUNTIME_DIR/devdock), Wayland display
   and GPU, tmux config, global git config and ignore list. The container's
   own ~/.ssh (known_hosts) lives in the home volume, shared by all
   workspaces, as does its own git config (`git config --global`), which
@@ -931,9 +932,58 @@ fi
 # Ohne Netz hätte der Agent in der Offline-Sandbox nichts zu tun außer
 # Signaturen für jeden Prozess darin; er bleibt dort draußen.
 
+# Antwortet unter SOCK ein Agent? ssh-add -l endet mit 1, wenn er leer ist
+ssh_agent_alive() {
+  local rc=0
+  [[ -S $1 ]] || return 1
+  SSH_AUTH_SOCK=$1 ssh-add -l >/dev/null 2>&1 || rc=$?
+  ((rc <= 1))
+}
+
+# Lädt die mit secret set --ssh-key gemerkten Keys, die dem Agent fehlen.
+# Ohne Terminal darf ssh-add nicht nach der Passphrase fragen, sonst hinge
+# ein devdock exec aus einem Script; dann bleibt es bei einer Meldung.
+ssh_keys_load() {
+  local name key fp loaded
+  loaded=$(ssh-add -l 2>/dev/null) || true
+  for name in $(ssh_key_names); do
+    key=$(ssh_key_path "$name")
+    if [[ ! -f $key ]]; then
+      note "SSH-Key $name fehlt: $key"
+      continue
+    fi
+    fp=$(ssh_key_fingerprint "$key")
+    [[ -n $fp && $loaded == *"$fp"* ]] && continue
+    if [[ -t 0 ]]; then
+      ssh-add "$key" >&2 && continue
+    else
+      SSH_ASKPASS_REQUIRE=never ssh-add "$key" </dev/null >/dev/null 2>&1 && continue
+    fi
+    note "SSH-Key $name nicht geladen (eine Passphrase braucht ein Terminal)"
+  done
+}
+
+ssh_agent=
 if ((sandbox)); then
   :
-elif [[ -n ${SSH_AUTH_SOCK:-} && -S $SSH_AUTH_SOCK ]]; then
+elif [[ -n ${SSH_AUTH_SOCK:-} ]] && ssh_agent_alive "$SSH_AUTH_SOCK"; then
+  ssh_agent=host
+elif [[ $host_os != Darwin && -n ${XDG_RUNTIME_DIR:-} ]]; then
+  # Kein Agent in dieser Shell: devdock hält unter Linux einen eigenen am
+  # Leben, damit niemand sich merken muss, wie man einen startet
+  sock=$XDG_RUNTIME_DIR/devdock/ssh-agent.sock
+  if ! ssh_agent_alive "$sock"; then
+    (umask 077 && mkdir -p "${sock%/*}")
+    rm -f "$sock"
+    ssh-agent -a "$sock" >/dev/null && note "eigener SSH-Agent gestartet: $sock"
+  fi
+  if ssh_agent_alive "$sock"; then
+    export SSH_AUTH_SOCK=$sock
+    ssh_agent=devdock
+  fi
+fi
+
+if [[ -n $ssh_agent ]]; then
   export DEVDOCK_SSH_AUTH_SOCK
   if [[ $host_os == Darwin ]]; then
     # Den launchd-Socket des Macs kann Docker Desktop nicht einbinden; es reicht
@@ -944,14 +994,15 @@ elif [[ -n ${SSH_AUTH_SOCK:-} && -S $SSH_AUTH_SOCK ]]; then
     DEVDOCK_SSH_AUTH_SOCK=$(readlink -f "$SSH_AUTH_SOCK")
   fi
   files+=(-f "$here/compose.ssh.yml")
+  ssh_keys_load
   # Ein leerer Agent fällt auf dem Host nicht auf, weil ssh dort direkt die Keys
   # aus ~/.ssh nimmt. Im Container gibt es nur den Agent, ssh fragt nach dem Passwort.
   agent_rc=0
   ssh-add -l >/dev/null 2>&1 || agent_rc=$?
   if [[ $agent_rc -eq 1 ]]; then
-    note "SSH-Agent hat keine Keys geladen, im Container fragt ssh nach dem Passwort (auf dem Host: ssh-add)"
+    note "SSH-Agent hat keine Keys geladen, im Container fragt ssh nach dem Passwort (auf dem Host: ssh-add oder devdock secret set --ssh-key)"
   fi
-else
+elif ((!sandbox)); then
   note "kein SSH-Agent gefunden (SSH_AUTH_SOCK), starte ohne"
 fi
 
