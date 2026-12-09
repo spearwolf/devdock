@@ -286,6 +286,8 @@ OpenKnowledge startet in der Sandbox nicht automatisch, und `ok activate` verwei
 
 `cp .env.example .env` und ausfüllen. Alles aus `.env` landet als Umgebungsvariable im Container, in dessen Config und damit auch in `docker inspect`. Tokens und API-Keys gehören deshalb in den [Secret-Store](#secrets). `.env`, `secrets/` und `.devdock/` sind gitignored.
 
+Eine Zeile nur mit dem Namen, ohne `=`, reicht die gleichnamige Variable aus der Shell durch, in der `./devdock` läuft; ist sie dort nicht gesetzt, fehlt sie im Container. Der Wert steht dann nicht in `.env`, wohl aber in der Container-Config. Gelesen wird er beim Anlegen des Containers, ein neuer Wert kommt erst nach `./devdock down` an.
+
 Zwei Variablen auf dem Host verlegen die lokale Config aus dem Repo heraus:
 
 - `DEVDOCK_CONFIG` ist das Verzeichnis für `.env` und das generierte `.devdock/host.gitconfig`. Ist sie gesetzt, liest devdock nichts davon mehr aus dem Repo, auch nicht als Rückfall. Das Verzeichnis muss existieren.
