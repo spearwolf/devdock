@@ -6,7 +6,11 @@ set -euo pipefail
 
 devdock=$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/../devdock")
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'pkill -f "ssh-agent -a $tmp/" || true; rm -rf "$tmp"' EXIT
+# Nie den Agent des Users nehmen oder in seinem Runtime-Verzeichnis einen starten
+unset SSH_AUTH_SOCK
+mkdir -p "$tmp/run" && chmod 700 "$tmp/run"
+export XDG_RUNTIME_DIR=$tmp/run
 # Eigenes Config-Verzeichnis: keine .env, Generiertes landet im tmp
 export DEVDOCK_CONFIG=$tmp/config
 mkdir -p "$DEVDOCK_CONFIG"
@@ -229,12 +233,13 @@ rm "$DEVDOCK_CONFIG/gitconfig"
 
 # Der Agent-Socket kommt in den normalen Container, nicht in die Sandbox
 agent=$tmp/agent.sock
-if python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$agent" 2>/dev/null; then
-  SSH_AUTH_SOCK=$agent check "SSH-Agent im normalen Container" "$plain" '.services.dev.environment.SSH_AUTH_SOCK != null'
+if ssh-agent -a "$agent" >/dev/null 2>&1; then
+  SSH_AUTH_SOCK=$agent check "SSH-Agent im normalen Container" "$plain" \
+    "[.services.dev.volumes[] | select(.source == \"$agent\")] | length == 1"
   SSH_AUTH_SOCK=$agent sandbox "kein SSH-Agent in der Sandbox" "$plain" \
     '(.services.dev.environment.SSH_AUTH_SOCK == null) and ([.services.dev.volumes[] | select(.target | test("ssh-auth"))] | length == 0)'
 else
-  echo "skip  SSH-Agent (kein python3 für einen Test-Socket)"
+  echo "skip  SSH-Agent (ssh-agent fehlt)"
 fi
 
 # .env und secrets/ im Workspace (etwa devdock in devdock) sind im Container

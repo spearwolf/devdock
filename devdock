@@ -590,10 +590,13 @@ secret_cmd() {
         --ssh-key)
           [[ $# -eq 2 ]] || die "secret set --ssh-key braucht genau einen Pfad, z. B. devdock secret set --ssh-key ~/.ssh/id_ed25519"
           local key
-          key=$(realpath -e -- "$2" 2>/dev/null) && [[ -f $key ]] || die "$2 gibt es nicht"
+          key=$(readlink -f -- "$2" 2>/dev/null) && [[ -f $key ]] || die "$2 gibt es nicht"
           [[ -n $(ssh_key_fingerprint "$key") ]] || die "$2 ist kein SSH-Key (ssh-keygen -lf erkennt ihn nicht)"
           name=${key##*/}
           ssh_key_check_name "$name"
+          if [[ -f $secrets_dir/$name.sshkey && $(ssh_key_path "$name") != "$key" ]]; then
+            die "$name steht schon für $(ssh_key_path "$name") (erst: devdock secret rm $name)"
+          fi
           (umask 077 && mkdir -p "$secrets_dir" && printf '%s\n' "$key" >"$secrets_dir/$name.sshkey")
           echo "$name gespeichert (ssh-key, $key)"
           return 0
@@ -957,7 +960,8 @@ ssh_keys_load() {
     if [[ -t 0 ]]; then
       ssh-add "$key" >&2 && continue
     else
-      SSH_ASKPASS_REQUIRE=never ssh-add "$key" </dev/null >/dev/null 2>&1 && continue
+      # force + false: nie fragen, auch nicht über /dev/tty
+      SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force ssh-add "$key" </dev/null >/dev/null 2>&1 && continue
     fi
     note "SSH-Key $name nicht geladen (eine Passphrase braucht ein Terminal)"
   done
@@ -973,9 +977,9 @@ elif [[ $host_os != Darwin && -n ${XDG_RUNTIME_DIR:-} ]]; then
   # Leben, damit niemand sich merken muss, wie man einen startet
   sock=$XDG_RUNTIME_DIR/devdock/ssh-agent.sock
   if ! ssh_agent_alive "$sock"; then
-    (umask 077 && mkdir -p "${sock%/*}")
-    rm -f "$sock"
-    ssh-agent -a "$sock" >/dev/null && note "eigener SSH-Agent gestartet: $sock"
+    if (umask 077 && mkdir -p "${sock%/*}" && rm -f "$sock") 2>/dev/null; then
+      ssh-agent -a "$sock" >/dev/null 2>&1 && note "eigener SSH-Agent gestartet: $sock"
+    fi
   fi
   if ssh_agent_alive "$sock"; then
     export SSH_AUTH_SOCK=$sock

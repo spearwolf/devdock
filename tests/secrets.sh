@@ -169,6 +169,21 @@ rc=0; out=$(run exec true </dev/null 2>&1) || rc=$?
 expect "agent: fehlende Datei gemeldet" '[[ $out == *id_plain* ]]'
 expect "agent: Start läuft weiter" '[[ $rc == 0 ]]'
 
+# Passphrase-Key mit Terminal, aber stdin umgeleitet: ssh-add darf nicht über /dev/tty fragen
+mv "$tmp/id_plain.bak" "$tmp/id_plain"
+rc=0; timeout 10 script -qec "$devdock -w $tmp/ws exec true </dev/null" /dev/null </dev/null >/dev/null 2>&1 || rc=$?
+expect "agent: kein Prompt über /dev/tty" '[[ $rc != 124 ]]'
+
+# Ein zweiter Key mit gleichem Dateinamen überschreibt den ersten nicht still
+mkdir -p "$tmp/other" && ssh-keygen -q -t ed25519 -N '' -f "$tmp/other/id_plain"
+expect "ssh-key: gleicher Name, anderer Pfad scheitert" '! run secret set --ssh-key "$tmp/other/id_plain" >/dev/null 2>&1'
+expect "ssh-key: erster Pfad bleibt" '[[ $(<"$secrets/id_plain.sshkey") == "$tmp/id_plain" ]]'
+
+# Nicht beschreibbares XDG_RUNTIME_DIR: ohne Agent weiter, statt abzubrechen
+mkdir -p "$tmp/ro" && chmod 500 "$tmp/ro"
+rc=0; XDG_RUNTIME_DIR=$tmp/ro run exec true </dev/null >/dev/null 2>&1 || rc=$?
+expect "agent: XDG_RUNTIME_DIR schreibgeschützt bricht nicht ab" '[[ $rc == 0 ]]'
+
 # --- systemd-creds -------------------------------------------------------------
 if command -v systemd-creds >/dev/null \
   && printf x | systemd-creds --user encrypt --name=probe - "$tmp/probe.cred" >/dev/null 2>&1; then
